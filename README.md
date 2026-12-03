@@ -18,9 +18,15 @@ IslandDrop là một app Android nhỏ, viết bằng Java, **không cần root*
 | **Thẻ "Đã sao chép"** | Bấm **Sao chép / Copy** ở bất kỳ app nào: đảo hiện thẻ xem trước. Giữ thẻ rồi kéo tới app, hoặc chạm thẻ rồi chạm app. |
 | **Nút "+" thêm app** | Ô cuối khay. Mở danh sách mọi app nhận chia sẻ: **Ghim lên đầu / Bình thường / Ẩn**. App cài sau này tự có trong danh sách. |
 | **38 nhân vật trên đảo** | Đôi mắt, mèo, ma, robot, cá, thỏ, cú, khủng long, cún, cáo, gấu trúc, ếch, chim cánh cụt, bạch tuộc, Claude, cua Clawd… Mỗi nhân vật thở, chớp mắt, nhún theo nhạc; **chạm vào nhân vật** để xem 7 cảm xúc. Chọn trong app. |
-| **Đảo luôn hiện kiểu Atoll** | Bật bằng ô cài đặt nhanh *Đảo luôn hiện*. Viên đảo hiện **hoạt động trực tiếp**: ảnh bìa + sóng nhạc khi phát nhạc, đếm ngược khi hẹn giờ, % pin khi cắm sạc. **Chạm / vuốt xuống** mở bảng 3 tab: **Nhạc** (điều khiển + tua), **Ứng dụng** (app mở nhanh), **Hẹn giờ**. Vuốt ngang để chuyển bài. Tự ẩn khi xoay ngang. |
-| **Tắt Trợ năng 5 phút** | Cho app ngân hàng đòi tắt Trợ năng (vd MB Bank): bấm **"Tắt Trợ năng 5 phút"** ngay trong thông báo *IslandDrop đang chạy* (hoặc tab Ứng dụng, hoặc ô *Trợ năng đảo*). Hết 5 phút **tự bật lại**. |
-| **Tự cuộn mượt** | Khay nhiều app: rê sát mép trái/phải để tự cuộn (có gia tốc), hoặc vuốt ngang khi ở chế độ chạm. |
+| **Đảo luôn hiện kiểu Atoll** | Bật bằng ô cài đặt nhanh *Đảo luôn hiện*. Viên đảo hiện **hoạt động trực tiếp**: ảnh bìa + sóng nhạc khi phát nhạc (**chạm ảnh bìa** để mở app nhạc), **lời karaoke** ngay trên đảo, đếm ngược hẹn giờ / Pomodoro / bấm giờ, % pin khi cắm sạc, nhắc nhở. Vuốt ngang để chuyển bài. Tự ẩn khi xoay ngang. |
+| **Bảng đảo 8 trang** | **Chạm / vuốt xuống** viên đảo: Nhạc (đĩa than, tua, lời bài hát), Thời tiết, Hẹn giờ / Pomodoro / Bấm giờ, Ghi chú, Bộ nhớ tạm (30 mục), Nhắc nhở (gõ "họp 15:00", "mai 9h"…), Ứng dụng, Hệ thống. Vuốt ngang đổi trang; **kéo để sắp xếp / ẩn trang** trong app. |
+| **19 chủ đề, 4 mùa** | Liquid glass, See-through, Matte, Xuân / Hạ / Thu / Đông có cảnh động, Midnight, Neon… + ánh sáng khi rảnh, sóng lỏng, nảy lò xo. App cài đặt kiểu kính 2 mục *Dynamic* / *Trợ năng*. |
+| **Thông báo trên đảo** | Đèn báo camera (chấm xanh) / micro (chấm cam), tai nghe vừa kết nối, đổi chế độ chuông, pin yếu / sạc đầy. |
+| **Nhà thông minh** *(tùy chọn)* | Nhận thông báo từ HomeGlass qua MQTT (TLS, tài khoản chỉ đọc): báo động đè lên nhạc, rung tới khi chạm tắt. |
+| **Đồng bộ với Atoll** *(tùy chọn)* | Ghi chú, nhắc nhở, chủ đề dùng chung với Atoll trên Windows qua kho GitHub riêng tư của bạn. |
+| **Chế độ hiệu năng** | Tiết kiệm pin / Cân bằng / Mượt nhất. |
+| **App ngân hàng** | Mở app ngân hàng trong danh sách (vd MB Bank) là **tự tạm tắt Trợ năng 5 phút** rồi tự bật lại. Hoặc bấm tay **"Tắt Trợ năng 5 phút"** trong thông báo *IslandDrop đang chạy*. |
+| **Tự cuộn mượt** | Khay nhiều app: giữ ở sát mép trái/phải một chút để tự cuộn (bắt đầu chậm, dễ dừng đúng app), hoặc vuốt ngang khi ở chế độ chạm. |
 | **Hiệu ứng lò xo 120Hz** | Mọi chuyển động dùng lò xo vật lý, nảy nhẹ giống Vivo. |
 | **Thông minh dần** | App bạn hay gửi tự lên đầu khay. |
 
@@ -53,7 +59,7 @@ Khi không kéo gì, cửa sổ của app **vô hình và không cản chạm** 
 
 Một số app ngân hàng (vd **MB Bank**) không cho đăng nhập khi có dịch vụ Trợ năng lạ đang bật. Đây là cơ chế bảo vệ tài khoản của ngân hàng — IslandDrop **không** tìm cách né nó. Thay vào đó:
 
-1. Kéo thanh thông báo xuống, ở thông báo **IslandDrop đang chạy** bấm **"Tắt Trợ năng 5 phút"** (hoặc chạm ô **Trợ năng đảo**, hoặc nút trong tab Ứng dụng của đảo).
+1. **Tự động:** app trong danh sách *Trợ năng → Ứng dụng ngân hàng* (chọn sẵn các app ngân hàng / ví phổ biến có trong máy) vừa mở là IslandDrop tự tạm tắt Trợ năng (cần quyền tùy chọn ở mục dưới). **Bằng tay:** kéo thanh thông báo xuống, ở thông báo **IslandDrop đang chạy** bấm **"Tắt Trợ năng 5 phút"** (hoặc chạm ô **Trợ năng đảo**, hoặc nút trong trang Ứng dụng của đảo).
 2. Dùng app ngân hàng.
 3. Sau 5 phút Trợ năng **tự bật lại**. Muốn bật sớm: bấm **"Bật lại ngay"** trong cùng thông báo.
 
@@ -87,7 +93,10 @@ Muốn tắt: mở app → **TẮT khay kéo thả**. Muốn gỡ: gỡ như m�
 | Truy cập thông báo *(tùy chọn)* | Đọc **bài nhạc đang phát** (tên, ảnh bìa, điều khiển) cho đảo. IslandDrop chỉ dùng phiên phát nhạc, **không đọc nội dung thông báo**. |
 | Sửa cài đặt bảo mật *(tùy chọn, chỉ cấp qua adb)* | Tự bật lại Trợ năng của IslandDrop khi hệ thống ngắt nó. |
 
-Mọi xử lý diễn ra **trong máy**, app **không có quyền Internet**. Chi tiết: [PRIVACY.md](PRIVACY.md).
+| Internet | **Chỉ** cho: lời bài hát (lrclib.net, gửi tên bài + ca sĩ), thời tiết (open-meteo.com, gửi tên thành phố bạn gõ), và 2 mục tùy chọn bạn tự bật: thông báo nhà (máy chủ MQTT của nhà bạn) và đồng bộ (kho GitHub riêng tư của bạn). |
+| Báo thức chính xác | Nhắc nhở đúng giờ. |
+
+Không quảng cáo, không thống kê, không đọc nội dung thông báo của app khác. Chi tiết: [PRIVACY.md](PRIVACY.md).
 
 ---
 
@@ -145,11 +154,22 @@ app/src/main/java/vn/islanddrop/
 ├── A11yTile.java           Ô cài đặt nhanh "Trợ năng đảo"
 ├── IslandTile.java         Ô cài đặt nhanh "Đảo luôn hiện"
 ├── QuickApps.java          Danh sách app mở nhanh trên đảo
-├── PillView.java           Viên đảo luôn hiện kiểu Atoll: aura, bóng, bọng nhạc, lò xo, trạng thái
+├── PillView.java           Viên đảo luôn hiện kiểu Atoll: aura, bóng, bọng nhạc, karaoke, sự kiện, lò xo
 ├── Characters.java         38 nhân vật + 7 cảm xúc (chuyển từ Atoll)
-├── PanelView.java          Bảng mở rộng 3 tab: Nhạc, Ứng dụng, Hẹn giờ
+├── Themes.java · Seasons.java  19 chủ đề, cảnh 4 mùa
+├── PanelView.java          Bảng mở rộng 8 trang (vuốt ngang, sắp xếp / ẩn được)
+├── PanelWidgets.java       Đĩa than, thanh trượt dẻo, sóng nhạc, vòng hẹn giờ, khung lời bài hát
+├── Lyrics.java             Lời bài hát LRCLIB
+├── Weather.java            Thời tiết Open-Meteo
+├── Store.java · ReminderReceiver.java  Ghi chú, bộ nhớ tạm, nhắc nhở
+├── SysEvents.java          Đèn báo camera / micro, tai nghe, chuông, pin
+├── BankApps.java           Danh sách app ngân hàng (tự tắt Trợ năng)
+├── HomeLink.java           Thông báo nhà thông minh (MQTT TLS)
+├── GitSync.java            Đồng bộ với Atoll qua GitHub
+├── GlassUi.java            Bộ giao diện kính cho app cài đặt
 ├── MediaListener.java      Đọc nhạc đang phát (MediaSession)
 ├── MediaState.java         Trạng thái bài nhạc
+├── App.java                Ghi nguyên nhân crash ra files/crash.txt
 └── L.java                  Ghi log ra file
 ```
 

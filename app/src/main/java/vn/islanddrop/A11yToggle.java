@@ -32,6 +32,21 @@ final class A11yToggle {
         c.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE).edit().putLong(KEY_RESUME_AT, t).apply();
     }
 
+    private static final String KEY_WANTED = "a11y_wanted";
+
+    /**
+     * Người dùng muốn Trợ năng chạy: true khi dịch vụ kết nối, false khi bị tắt có chủ ý (onUnbind).
+     * Bị buộc dừng (HiOS dọn đa nhiệm, force-stop) thì Android XOÁ mục Trợ năng nhưng không gọi
+     * onUnbind -> cờ vẫn true -> DropService biết để tự bật lại.
+     */
+    static boolean wanted(Context c) {
+        return c.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE).getBoolean(KEY_WANTED, false);
+    }
+
+    static void setWanted(Context c, boolean on) {
+        c.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_WANTED, on).apply();
+    }
+
     static String clock(long t) {
         return new java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(new java.util.Date(t));
     }

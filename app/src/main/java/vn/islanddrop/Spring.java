@@ -8,9 +8,15 @@ final class Spring {
     float value;
     float velocity;
     float target;
-    private final float stiffness;
-    private final float damping;
+    private float stiffness;
+    private float damping;
     private final float restDelta;
+
+    /** Đổi độ cứng / tỉ lệ giảm chấn khi đang chạy (vd tắt "Spring bounce", bật "Fast"). */
+    void configure(float stiffness, float dampingRatio) {
+        this.stiffness = stiffness;
+        this.damping = 2f * dampingRatio * (float) Math.sqrt(stiffness);
+    }
 
     /**
      * @param stiffness    độ cứng (càng lớn càng nhanh)

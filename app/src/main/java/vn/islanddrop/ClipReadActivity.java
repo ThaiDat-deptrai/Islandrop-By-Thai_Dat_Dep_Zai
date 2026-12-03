@@ -63,6 +63,7 @@ public class ClipReadActivity extends Activity {
         }
         if (text.length() > MAX_CHARS) text = text.substring(0, MAX_CHARS);
         L.i(this, "ClipRead: đọc được " + text.length() + " ký tự");
+        Store.addClip(this, text);   // lịch sử bộ nhớ tạm (30 mục, chỉ lưu trong máy)
         DropService svc = DropService.instance;
         if (svc != null) svc.showClipText(text);
     }

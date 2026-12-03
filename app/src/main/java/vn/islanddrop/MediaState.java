@@ -8,6 +8,7 @@ import android.os.SystemClock;
 final class MediaState {
     final MediaController controller;
     final String pkg, title, artist;
+    String album = "";
     final Bitmap art;
     final boolean playing;
     final long duration, position, positionTime;

@@ -59,6 +59,7 @@ public class ViewerWatcher extends AccessibilityService {
     public boolean onUnbind(android.content.Intent intent) {
         connected = false;
         instance = null;
+        A11yToggle.setWanted(this, false);   // bị tắt có chủ ý (Cài đặt / nút tạm tắt)
         DropService svc = DropService.instance;
         if (svc != null) svc.reattachPill();
         return super.onUnbind(intent);
@@ -68,11 +69,21 @@ public class ViewerWatcher extends AccessibilityService {
     protected void onServiceConnected() {
         connected = true;
         instance = this;
+        A11yToggle.setWanted(this, true);
         DropService svc = DropService.instance;
         if (svc != null) svc.reattachPill();
         Rect b = getSystemService(WindowManager.class).getMaximumWindowMetrics().getBounds();
         matcher = new ViewerMatcher(this, b.width(), b.height());
         L.i(this, "Watcher: đã kết nối, màn hình " + b.width() + "x" + b.height());
+        // vừa bật lại (hết 5 phút) mà người dùng vẫn đang ở app ngân hàng: tắt tiếp một lượt
+        main.postDelayed(() -> {
+            try {
+                android.view.accessibility.AccessibilityNodeInfo root = getRootInActiveWindow();
+                if (root != null && root.getPackageName() != null) checkBank(root.getPackageName().toString());
+            } catch (RuntimeException ignored) {
+                // không đọc được cửa sổ hiện tại
+            }
+        }, 600);
     }
 
     @Override
@@ -94,6 +105,8 @@ public class ViewerWatcher extends AccessibilityService {
                 onCopyClicked(pkg);      // dự phòng: app hiện thông báo "Đã sao chép"
                 return;
             }
+            // mở app ngân hàng (người dùng chọn): tự tạm tắt Trợ năng của IslandDrop cho app đó chạy
+            if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && checkBank(pkg)) return;
             if (!GALLERY.equals(pkg)) return;
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
                 // vừa mở Thư viện: tính trước đặc trưng ảnh gần đây để lần giữ đầu tiên nhanh
@@ -105,6 +118,18 @@ public class ViewerWatcher extends AccessibilityService {
         } catch (RuntimeException ex) {
             L.i(this, "Watcher lỗi: " + ex);
         }
+    }
+
+    // ---------------------------------------------------------------- app ngân hàng
+
+    /** @return true nếu pkg là app ngân hàng và đã yêu cầu tạm tắt. */
+    private boolean checkBank(String pkg) {
+        if (getPackageName().equals(pkg) || !BankApps.auto(this) || !BankApps.isBank(this, pkg)) return false;
+        DropService svc = DropService.instance;
+        if (svc == null) return false;
+        L.i(this, "Watcher: mở app ngân hàng " + pkg + " -> tạm tắt Trợ năng");
+        svc.pauseAccessibilityForBank(pkg);
+        return true;
     }
 
     // ---------------------------------------------------------------- sao chép văn bản
@@ -157,6 +182,8 @@ public class ViewerWatcher extends AccessibilityService {
             L.i(this, "Watcher: bấm Sao chép nhưng khay đang tắt");
             return;
         }
+        // chính bảng đảo vừa chép (Ghi chú / Bộ nhớ tạm): không mở thẻ "Đã sao chép"
+        if (android.os.SystemClock.elapsedRealtime() - DropService.selfCopyAt < 2500) return;
         L.i(this, "Watcher: bấm Sao chép trong " + fromPkg);
         // đợi app nguồn ghi xong vào bộ nhớ tạm
         main.postDelayed(() -> {

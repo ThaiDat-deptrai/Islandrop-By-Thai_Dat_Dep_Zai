@@ -13,6 +13,7 @@ public class BootReceiver extends BroadcastReceiver {
         if (!Intent.ACTION_BOOT_COMPLETED.equals(a) && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) {
             return;
         }
+        Store.rescheduleAll(ctx);   // báo thức nhắc nhở mất sau khi khởi động lại / cập nhật app
         if (!MainActivity.isEnabled(ctx) || !Settings.canDrawOverlays(ctx)) return;
         try {
             ctx.startForegroundService(new Intent(ctx, DropService.class));

@@ -134,6 +134,8 @@ public class MediaListener extends NotificationListenerService {
                         ps.getState() == PlaybackState.STATE_PLAYING,
                         md.getLong(MediaMetadata.METADATA_KEY_DURATION),
                         ps.getPosition(), ps.getLastPositionUpdateTime(), ps.getPlaybackSpeed());
+                String album = md.getString(MediaMetadata.METADATA_KEY_ALBUM);
+                if (album != null) s.album = album;
             }
         }
         current = s;

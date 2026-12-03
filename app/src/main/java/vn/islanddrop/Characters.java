@@ -39,10 +39,40 @@ final class Characters {
             if (happy > 0 || emotion == LAUGH || (greet >= 0 && greet < 1.6f)) return HAPPY;
             return music ? MUSIC : IDLE;
         }
+
+        /**
+         * Pha cộng dồn: phase += tốc độ × (t − t lần trước). Dùng thay cho sin(t × tốc độ) khi tốc độ đổi theo
+         * nhịp nhạc — t × tốc độ với t lớn (hàng nghìn giây) nhảy vọt mỗi khi tốc độ đổi chút ít → nhân vật giật loạn xạ.
+         * Mỗi (nhân vật, ô) giữ pha riêng nên lưới xem trước nhiều nhân vật dùng chung State vẫn đúng.
+         */
+        float ph(Ch ch, int slot, float speed) {
+            int key = ch.id.hashCode() * 8 + slot;
+            float[] v = phases.get(key);
+            if (v == null) {
+                v = new float[]{speed * t, t};
+                phases.put(key, v);
+                return v[0];
+            }
+            float dt = t - v[1];
+            if (dt < 0 || dt > 0.5f) dt = 0f;   // t quay lại / vừa ngủ dậy: không nhảy
+            v[0] += speed * dt;
+            if (v[0] > 1e5f) v[0] -= (float) (Math.PI * 2 * 10000);   // giữ độ chính xác float
+            v[1] = t;
+            return v[0];
+        }
+
+        private final java.util.HashMap<Integer, float[]> phases = new java.util.HashMap<>();
     }
 
     // bảng màu (App.xaml, CharacterView.More.cs)
-    static final int FG = Color.WHITE, DARK = Color.BLACK, ACCENT = 0xFF30D158;
+    // Fg / PlayFg đổi theo theme: tối = trắng / đen, sáng = #1C1C1E / trắng (Services/Theme.cs)
+    static int FG = Color.WHITE, DARK = Color.BLACK;
+    static final int ACCENT = 0xFF30D158;
+
+    static void setInk(int fg, int playFg) {
+        FG = fg;
+        DARK = playFg;
+    }
     static final int INK = 0xFF1B1B1F, PAPER = 0xFFF6F6F8, PINK = 0xFFFF9FB5, ORANGE = 0xFFFF8A3D,
             YELLOW = 0xFFFFD24A, GREEN = 0xFF5BC26A, BLUE = 0xFF5AC8FA;
     static final int LOVE_C = 0xFFFF5C8A, ANGRY_C = 0xFFFF453A, TEAR = 0xFF6CC4FF, STAR = 0xFFFFD34D,
@@ -484,7 +514,7 @@ final class Characters {
                 State s = g.s;
                 int md = g.mood();
                 g.line(FG, 1.2f, cx, y - 7, cx, y - 10);
-                boolean lit = Math.sin(s.t * (md == MUSIC ? 12 : 3)) > 0;
+                boolean lit = Math.sin(s.ph(this, 0, md == MUSIC ? 12 : 3)) > 0;
                 g.circle(cx, y - 10.5f, 1.6f, lit ? ACCENT : FG);
                 g.rrect(cx - 10, y - 7, 20, 15, 4.5f, FG);
                 g.rrect(cx - 8, y - 5, 16, 8, 2.5f, DARK);
@@ -513,10 +543,13 @@ final class Characters {
             void draw(G g, float cx, float cy) {
                 State s = g.s;
                 float speed = g.mood() == MUSIC ? 1.5f + s.beat : 0.8f;
-                float x = cx + (float) Math.sin(s.t * speed) * 5;
-                float dir = Math.cos(s.t * speed) > 0 ? 1 : -1;
+                float p = s.ph(this, 0, speed);
+                float x = cx + (float) Math.sin(p) * 5;
+                // quay đầu mềm (lật dần qua 0) thay vì lật tức thì → không giật khi đổi hướng
+                float dir = Math.max(-1f, Math.min(1f, (float) Math.cos(p) * 4f));
+                if (Math.abs(dir) < 0.15f) dir = dir < 0 ? -0.15f : 0.15f;
                 float y = cy + (float) Math.sin(3 * s.t) * 1.2f + 0.1f * s.jump;
-                float wag = (float) Math.sin(s.t * (9 + 8 * s.beat)) * 2.4f;
+                float wag = (float) Math.sin(s.ph(this, 1, 9 + 8 * s.beat)) * 2.4f;
                 g.poly(0xFFFF9F0A, x - 5.5f * dir, y, x - 11 * dir, y - 4.5f + wag, x - 11 * dir, y + 4.5f + wag);
                 g.oval(x, y, 7, 4.8f, 0xFFFF9F0A);
                 g.oval(x + dir, y - 1.6f, 4, 1.6f, 0x66FFFFFF);
@@ -531,7 +564,7 @@ final class Characters {
             @Override
             void draw(G g, float cx, float y) {
                 State s = g.s;
-                float orbit = s.t * (g.mood() == MUSIC ? 3 + 4 * s.beat : 1.4f);
+                float orbit = s.ph(this, 0, g.mood() == MUSIC ? 3 + 4 * s.beat : 1.4f);
                 float mx = cx + 12 * (float) Math.cos(orbit), my = y + 3.6f * (float) Math.sin(orbit);
                 boolean behind = Math.sin(orbit) < 0;
                 if (behind) g.circle(mx, my, 1.8f, FG);
@@ -565,7 +598,7 @@ final class Characters {
             void draw(G g, float cx, float cy) {
                 State s = g.s;
                 boolean m = g.mood() == MUSIC;
-                float sq = (float) Math.sin(s.t * (m ? 7 : 2.4)) * (m ? 0.1f + 0.22f * s.beat : 0.05f)
+                float sq = (float) Math.sin(s.ph(this, 0, m ? 7 : 2.4f)) * (m ? 0.1f + 0.22f * s.beat : 0.05f)
                         + Math.max(-0.25f, Math.min(0.25f, -0.012f * s.jump));
                 float rx = 10 * (1 + sq), ry = 8 * (1 - sq), base = cy + 8;
                 Path p = g.path;
@@ -601,9 +634,10 @@ final class Characters {
                 float amp = md == HAPPY ? 9 : md == MUSIC ? 5 + 5 * s.beat : 6;
                 Path p = g.path;
                 p.reset();
+                float run = s.ph(this, 0, speed);
                 for (int i = 0; i <= 30; i++) {
                     float x = 1 + 28f * i / 30f;
-                    float ph = ((2f * i / 30f + s.t * speed) % 1f + 1f) % 1f;
+                    float ph = ((2f * i / 30f + run) % 1f + 1f) % 1f;
                     float off = ph < 0.12f ? 0 : ph < 0.18f ? -0.25f * amp : ph < 0.24f ? 0.3f * amp
                             : ph < 0.32f ? -amp : ph < 0.40f ? 0.55f * amp : 0;
                     if (i == 0) p.moveTo(x, cy + off);
@@ -665,7 +699,7 @@ final class Characters {
                 boolean m = g.mood() == MUSIC;
                 float stomp = m ? (float) Math.abs(Math.sin(7 * s.t)) * (1 + 2 * s.beat) : 0;
                 float base = y + 6 - 0.4f * stomp;
-                float sway = (float) Math.sin(s.t * (m ? 8 : 2.2)) * 2;
+                float sway = (float) Math.sin(s.ph(this, 0, m ? 8 : 2.2f)) * 2;
                 Paint gr = g.fill(0xFF7CE07A);
                 gr.setShader(new LinearGradient(0, base - 10, 0, base + 3, 0xFF7CE07A, 0xFF3CA84E, Shader.TileMode.CLAMP));
                 Path p = g.path;
@@ -699,7 +733,9 @@ final class Characters {
             void draw(G g, float cx, float y) {
                 State s = g.s;
                 int md = g.mood();
-                float spin = md == MUSIC ? s.t * (60 + 160 * s.beat) : (float) Math.sin(1.2 * s.t) * 10;
+                // quay cộng dồn (có nhạc thì quay, hết nhạc dừng đúng góc đang có) + lắc nhẹ khi rảnh
+                float spin = s.ph(this, 0, md == MUSIC ? 60 + 160 * s.beat : 0)
+                        + (md == MUSIC ? 0 : (float) Math.sin(1.2 * s.t) * 10);
                 float pulse = 1 + (md == MUSIC ? 0.18f * s.beat : 0.03f * (float) Math.sin(2.4 * s.t));
                 Path p = g.path;
                 p.reset();
@@ -1008,9 +1044,10 @@ final class Characters {
                 State s = g.s;
                 float speed = g.mood() == MUSIC ? 8 : 3.2f;
                 Paint pen = g.pen(0xFFB07CF5, 2.7f);
+                float run = s.ph(this, 0, speed);
                 for (int i = 0; i < 4; i++) {
                     float x = cx - 6 + 4 * i;
-                    float sway = (float) Math.sin(s.t * speed + 1.4 * i) * (1.6f + 2 * s.beat);
+                    float sway = (float) Math.sin(run + 1.4 * i) * (1.6f + 2 * s.beat);
                     g.path.reset();
                     g.path.moveTo(x, y + 2);
                     g.path.quadTo(x + sway, y + 6, x - 0.7f * sway, y + 9.4f);
@@ -1097,7 +1134,7 @@ final class Characters {
             @Override
             void draw(G g, float cx, float y) {
                 State s = g.s;
-                float flap = (float) Math.sin(s.t * (g.mood() == MUSIC ? 14 : 8));
+                float flap = (float) Math.sin(s.ph(this, 0, g.mood() == MUSIC ? 14 : 8));
                 y += 0.9f * flap;
                 for (int side = -1; side <= 1; side += 2) {
                     float k = side;
@@ -1121,7 +1158,7 @@ final class Characters {
             void draw(G g, float cx, float y) {
                 State s = g.s;
                 boolean m = g.mood() == MUSIC;
-                float rock = (float) Math.sin(s.t * (m ? 6 : 1.3)) * (m ? 8 + 10 * s.beat : 5);
+                float rock = (float) Math.sin(s.ph(this, 0, m ? 6 : 1.3f)) * (m ? 8 + 10 * s.beat : 5);
                 int sv = g.save();
                 g.rotate(rock, cx, y + 6);
                 a.reset();
@@ -1145,7 +1182,7 @@ final class Characters {
             void draw(G g, float cx, float y) {
                 State s = g.s;
                 boolean m = g.mood() == MUSIC;
-                float spin = s.t * (m ? 50 + 140 * s.beat : 16);
+                float spin = s.ph(this, 0, m ? 50 + 140 * s.beat : 16);
                 float grow = m ? 1.8f * s.beat : 0.4f * (float) Math.sin(2.4 * s.t);
                 Paint pen = g.pen(0xFFFFC23A, 1.8f);
                 for (int i = 0; i < 8; i++) {

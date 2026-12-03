@@ -131,8 +131,10 @@ final class IslandView extends View implements Choreographer.FrameCallback {
         labelH = 15 * dp;
         pad = 12 * dp;
         trayH = (rowTop - topY) + iconSize + labelGap + labelH + 16 * dp;
-        edgeZone = 64 * dp;
-        scrollSpeed = 900 * dp;   // tốc độ tối đa khi giữ sát mép (~2700 px/s trên Tecno)
+        // Vùng mép hẹp (34 dp < một ô ~63 dp) + phải giữ ở mép EDGE_DWELL_MS mới cuộn: trước đây vùng mép 64 dp
+        // phủ gần hết ô app đầu/cuối và cuộn ngay 2700 px/s → kéo tới app ở mép là khay chạy mất, không thả trúng.
+        edgeZone = 34 * dp;
+        scrollSpeed = 640 * dp;
 
         bgPaint.setColor(Color.BLACK);
         hlPaint.setColor(Color.WHITE);
@@ -508,9 +510,18 @@ final class IslandView extends View implements Choreographer.FrameCallback {
         if (expand.value < 1.5f || targets.isEmpty()) return -1;
         if (y < rowTop - 14 * dp || y > rowTop + iconSize + labelGap + labelH + 16 * dp) return -1;
         if (x < trayLeft() + pad / 2 || x > trayRight() - pad / 2) return -1;
+        // "hút": app đang chọn giữ thêm 14 dp mỗi bên, nhích tay sang mép ô bên cạnh chưa đổi ngay
+        if (hovered >= 0 && hovered < targets.size()) {
+            float l = rowStartX() + hovered * slotW();
+            if (x >= l - HOLD * dp && x <= l + slotW() + HOLD * dp) return hovered;
+        }
         int i = (int) Math.floor((x - rowStartX()) / slotW());
         return (i >= 0 && i < targets.size()) ? i : -1;
     }
+
+    private static final float HOLD = 14f;
+    private static final long EDGE_DWELL_MS = 350;
+    private long edgeSince;
 
     private void updateHover() {
         setHovered(hit(lastX, lastY), true);
@@ -538,26 +549,32 @@ final class IslandView extends View implements Choreographer.FrameCallback {
             return;
         }
         float l = trayLeft() + pad, r = trayRight() - pad;
-        float t;
-        if (lastX < l + edgeZone) {
-            t = clamp01(1f - (lastX - l) / edgeZone);
-            scrollVelTarget = -scrollSpeed * ease(t);
-        } else if (lastX > r - edgeZone) {
-            t = clamp01(1f - (r - lastX) / edgeZone);
-            scrollVelTarget = scrollSpeed * ease(t);
-        } else {
+        boolean left = lastX < l + edgeZone, right = lastX > r - edgeZone;
+        if (!left && !right) {
+            edgeSince = 0;
             scrollVelTarget = 0f;
+            return;
         }
+        long now = android.os.SystemClock.uptimeMillis();
+        if (edgeSince == 0) edgeSince = now;
+        if (now - edgeSince < EDGE_DWELL_MS) {   // chưa giữ đủ lâu ở mép: coi như đang chọn app ở mép
+            scrollVelTarget = 0f;
+            kick();                              // khung hình sau kiểm tra lại (ngón tay có thể đứng yên)
+            return;
+        }
+        float t = left ? clamp01(1f - (lastX - l) / edgeZone) : clamp01(1f - (r - lastX) / edgeZone);
+        scrollVelTarget = (left ? -1f : 1f) * scrollSpeed * ease(t);
     }
 
-    /** Càng sát mép càng nhanh, nhưng vừa chạm vùng mép đã có tốc độ để cảm giác nhạy. */
+    /** Bắt đầu chậm (dễ dừng đúng app), càng sát mép càng nhanh. */
     private static float ease(float t) {
-        return 0.22f + 0.78f * t * t;
+        return 0.12f + 0.88f * t * t;
     }
 
     private void stopScroll() {
         scrollVel = 0f;
         scrollVelTarget = 0f;
+        edgeSince = 0;
     }
 
     // ---------------------------------------------------------------- khung hình
@@ -578,6 +595,22 @@ final class IslandView extends View implements Choreographer.FrameCallback {
 
         boolean moving = expand.step(dt);
         for (Spring s : hover) moving |= s.step(dt);
+        // đang giữ ở mép nhưng chưa đủ lâu: ngón tay đứng yên thì không có sự kiện kéo mới → tự kiểm tra lại
+        if ((dragging || chipGesture) && edgeSince != 0 && scrollVelTarget == 0f) {
+            updateAutoScroll();
+            moving = true;
+        }
+        // ngừng cuộn: trượt nhẹ cho các ô app nằm gọn (không bị cắt nửa ô ở mép)
+        if ((dragging || chipGesture) && scrollVelTarget == 0f && scrollVel == 0f && flingVel == 0f && maxScroll() > 0f) {
+            float snap = Math.max(0f, Math.min(maxScroll(), Math.round(scroll / slotW()) * slotW()));
+            if (Math.abs(snap - scroll) > 0.5f) {
+                scroll += (snap - scroll) * (1f - (float) Math.exp(-dt / 0.09f));
+                setHovered(hit(lastX, lastY), false);
+                moving = true;
+            } else {
+                scroll = snap;
+            }
+        }
         if (scrollVel != 0f || scrollVelTarget != 0f) {
             // vận tốc đuổi theo mục tiêu với hằng số thời gian 70ms -> tăng/giảm tốc êm
             float k = 1f - (float) Math.exp(-dt / 0.07f);

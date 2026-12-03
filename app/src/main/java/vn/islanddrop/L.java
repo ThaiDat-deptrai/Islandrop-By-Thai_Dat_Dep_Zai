@@ -19,6 +19,11 @@ final class L {
 
     private L() {}
 
+    /** Chỉ ra logcat (dùng ở luồng nền không có Context). */
+    static void d(String msg) {
+        Log.i(TAG, msg);
+    }
+
     static synchronized void i(Context ctx, String msg) {
         Log.i(TAG, msg);
         try {

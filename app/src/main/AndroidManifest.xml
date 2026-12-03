@@ -9,6 +9,10 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- CHỈ dùng cho lời bài hát (lrclib.net: gửi tên bài + ca sĩ) và thời tiết (open-meteo.com: gửi tên thành phố) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Nhắc nhở đúng giờ (người dùng tự cho phép trong Cài đặt; không có thì trễ tối đa 1 phút) -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- Để tìm đúng ảnh đang xem trong Thư viện (chỉ đọc, xử lý trong máy) -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <!-- Tùy chọn, chỉ cấp được qua adb: cho phép tự bật lại Trợ năng khi HiOS ngắt nó -->
@@ -42,6 +46,7 @@
     </queries>
 
     <application
+        android:name=".App"
         android:label="IslandDrop"
         android:icon="@android:drawable/ic_menu_share"
         android:allowBackup="false"
@@ -141,6 +146,10 @@
             android:authorities="vn.islanddrop.share"
             android:exported="false"
             android:grantUriPermissions="true" />
+
+        <receiver
+            android:name=".ReminderReceiver"
+            android:exported="false" />
 
         <receiver
             android:name=".BootReceiver"

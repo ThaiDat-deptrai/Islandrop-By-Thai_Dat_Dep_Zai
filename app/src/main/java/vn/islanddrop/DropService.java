@@ -66,6 +66,11 @@ public class DropService extends Service implements IslandView.Host {
         instance = this;
         L.i(this, "Đã bật IslandDrop");
         applyAlwaysIsland();
+        Lyrics.track(MediaListener.current, IslandSettings.lyrics(this));
+        applyHomeLink();
+        GitSync.start(this);
+        sysEvents = new SysEvents(this, sysSink);
+        sysEvents.start();
         // Nếu HiOS từng giết app, Trợ năng bị đánh dấu "Crashed" và không tự nối lại.
         new Handler(Looper.getMainLooper()).postDelayed(this::checkAccessibility, 6000);
         resumeIfPauseOver();
@@ -108,6 +113,28 @@ public class DropService extends Service implements IslandView.Host {
         updateNotification();
     }
 
+    /**
+     * Mở app ngân hàng trong danh sách: tự tạm tắt (như nút "Tắt Trợ năng 5 phút") và báo trên đảo.
+     * Không có quyền tự bật/tắt thì KHÔNG mở trang Cài đặt đè lên app ngân hàng — chỉ ghi log.
+     */
+    void pauseAccessibilityForBank(String pkg) {
+        main.post(() -> {
+            if (!A11yToggle.canToggle(this)) {
+                L.i(this, "App ngân hàng mở nhưng chưa có quyền tự tắt Trợ năng (cần cấp qua máy tính)");
+                return;
+            }
+            String name = pkg;
+            try {
+                android.content.pm.PackageManager pm = getPackageManager();
+                name = pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString();
+            } catch (Exception ignored) {
+                // giữ tên gói
+            }
+            pauseAccessibility();
+            showEvent("Tạm tắt Trợ năng cho " + name);
+        });
+    }
+
     void resumeAccessibility() {
         main.removeCallbacks(resumeA11y);
         A11yToggle.setPausedUntil(this, 0);
@@ -129,6 +156,9 @@ public class DropService extends Service implements IslandView.Host {
     public void onDestroy() {
         running = false;
         if (instance == this) instance = null;
+        if (homeLink != null) homeLink.stop();
+        if (sysEvents != null) sysEvents.stop();
+        GitSync.stop();
         removeFly();
         removePill();
         if (island != null) {
@@ -212,6 +242,11 @@ public class DropService extends Service implements IslandView.Host {
         if (instance != this) return;
         Handler h = new Handler(Looper.getMainLooper());
         h.postDelayed(this::checkAccessibility, A11Y_CHECK_MS);   // kiểm tra định kỳ
+        // bị buộc dừng => Android xoá mục Trợ năng; người dùng không hề tắt => bật lại
+        if (!A11yToggle.isEnabled(this) && A11yToggle.wanted(this) && A11yToggle.pausedUntil(this) == 0) {
+            if (A11yToggle.setEnabled(this, true)) L.i(this, "Trợ năng bị xoá do buộc dừng -> đã bật lại");
+            return;
+        }
         if (!accessibilityBroken(this)) return;
         if (tryReEnableAccessibility()) {
             // đợi hệ thống kết nối lại rồi xem đã ổn chưa
@@ -358,9 +393,17 @@ public class DropService extends Service implements IslandView.Host {
     private PanelView panel;
     private long timerEnd;              // SystemClock.elapsedRealtime(); 0 = không hẹn giờ
     private long timerTotal;            // tổng thời gian hẹn (cho vòng tiến độ)
-    private long chargeUntil, doneUntil;
+    private long chargeUntil, doneUntil, eventUntil;
+    private String doneLabel = "Hết giờ", eventLabel = "";
+    // Pomodoro (Atoll FocusTimer): 25 tập trung / 5 nghỉ / 15 nghỉ dài sau phiên 4
+    private int pomoPhase = -1, pomoRound = 1;
+    // bấm giờ
+    private boolean swRunning;
+    private long swStart, swAccum;
+    /** Lúc chính app vừa chép chữ (bỏ qua thẻ "Đã sao chép" cho lần đó). */
+    static volatile long selfCopyAt;
     private BroadcastReceiver powerReceiver;
-    private static final long PANEL_IDLE_MS = 12_000;
+    private static final long PANEL_IDLE_MS = 20_000;
 
     /** Trợ năng vừa kết nối / ngắt: dựng lại viên đảo bằng loại cửa sổ phù hợp. */
     void reattachPill() {
@@ -374,11 +417,12 @@ public class DropService extends Service implements IslandView.Host {
 
     /** Nhạc đổi bài / phát / dừng (MediaListener gọi trên luồng chính). */
     void onMediaChanged() {
+        Lyrics.track(MediaListener.current, IslandSettings.lyrics(this));
         updatePill();
         if (panel != null) panel.refresh();
     }
 
-    /** Chọn nội dung viên đảo theo ưu tiên: sạc > hết giờ > hẹn giờ > nhạc > rảnh. */
+    /** Chọn nội dung viên đảo theo ưu tiên: sạc > hết giờ > nhắc nhở > hẹn giờ/Pomodoro > bấm giờ > nhạc > rảnh. */
     private void updatePill() {
         if (pill == null) return;
         long now = SystemClock.elapsedRealtime();
@@ -388,17 +432,44 @@ public class DropService extends Service implements IslandView.Host {
         Bitmap art = null;
         boolean playing = false;
         float prog = -1f;
-        if (now < chargeUntil) {
+        boolean mediaPlaying = m != null && m.playing;
+        // thông báo nhà xếp hàng: chờ hết hẹn giờ / bấm giờ; warn được CHEN lên nhạc đang phát (người dùng chọn),
+        // info thì chờ cả nhạc
+        if (now >= homeUntil && !homeQueue.isEmpty() && timerEnd == 0 && !swRunning) {
+            boolean warn = (Integer) homeQueue.peekFirst()[0] == 1;
+            if (warn || !mediaPlaying) startHome(homeQueue.removeFirst());
+        }
+        String emoji = null;
+        boolean alarm = false;
+        if (homeLevel == 2 && now < homeUntil) {          // BÁO ĐỘNG: đè lên tất cả, tới khi chạm tắt
+            kind = PillView.K_EVENT;
+            label = homeLabel;
+            emoji = homeEmoji;
+            alarm = true;
+        } else if (now < chargeUntil) {
             kind = PillView.K_CHARGE;
             label = batteryPercent() + "%";
         } else if (now < doneUntil) {
             kind = PillView.K_TIMER;
-            label = "Hết giờ";
+            label = doneLabel;
             prog = 1f;
+        } else if (now < eventUntil) {
+            kind = PillView.K_EVENT;
+            label = eventLabel;
+            emoji = eventEmoji;                           // null = chuông nhắc nhở
+        } else if (now < homeUntil) {                     // thông báo nhà info / warn
+            kind = PillView.K_EVENT;
+            label = homeLabel;
+            emoji = homeEmoji;
         } else if (timerEnd > 0) {
             kind = PillView.K_TIMER;
-            label = PanelView.fmt(timerEnd - now);
+            label = (pomoPhase == 0 ? "🍅 " : pomoPhase > 0 ? "☕ " : "") + PanelView.fmt(timerEnd - now);
             prog = timerTotal > 0 ? 1f - (timerEnd - now) / (float) timerTotal : 0f;
+        } else if (swRunning) {
+            long e = stopwatchElapsed();
+            kind = PillView.K_TIMER;
+            label = PanelView.fmt(e - 999);
+            prog = (e % 60_000) / 60_000f;
         } else if (m != null) {
             kind = PillView.K_MEDIA;
             art = m.art;
@@ -407,7 +478,126 @@ public class DropService extends Service implements IslandView.Host {
             kind = PillView.K_IDLE;
         }
         String track = m != null ? m.pkg + "|" + m.title : null;
+        if (kind == PillView.K_EVENT) pill.setEventStyle(emoji, alarm);
         pill.setState(kind, art, playing, label, prog, track);
+    }
+
+    // ---- sự kiện hệ thống (SysEvents: chuông, tai nghe, pin, đèn báo camera / micro)
+
+    private SysEvents sysEvents;
+    private String eventEmoji;
+    private boolean privCam, privMic;
+
+    private final SysEvents.Sink sysSink = new SysEvents.Sink() {
+        @Override
+        public void onSysEvent(String emoji, String label, long ms) {
+            // không chen vào lúc đang hiện nhắc nhở / thông báo nhà
+            long now = SystemClock.elapsedRealtime();
+            if (now < eventUntil && eventEmoji == null) return;
+            if (homeLevel >= 0 && now < homeUntil) return;
+            eventEmoji = emoji;
+            eventLabel = label;
+            eventUntil = now + ms;
+            updatePill();
+            main.postDelayed(DropService.this::updatePill, ms + 50);
+        }
+
+        @Override
+        public void onPrivacy(boolean camera, boolean mic) {
+            privCam = camera;
+            privMic = mic;
+            if (pill != null) pill.setPrivacy(camera, mic);
+        }
+    };
+
+    // ---- thông báo nhà thông minh (HomeLink, MQTT hg/notify)
+
+    private HomeLink homeLink;
+    private final java.util.ArrayDeque<Object[]> homeQueue = new java.util.ArrayDeque<>();
+    private long homeUntil;
+    private int homeLevel = -1;
+    private String homeLabel = "", homeEmoji;
+
+    /** Bật / tắt / kết nối lại theo cài đặt (gọi khi khởi động và khi người dùng lưu tài khoản). */
+    void applyHomeLink() {
+        if (homeLink == null) homeLink = new HomeLink(this, this::onHomeEvent);
+        homeLink.apply();
+    }
+
+    private static String homeIcon(String cat) {
+        switch (cat == null ? "" : cat) {
+            case "offline": return "📡";
+            case "online": return "✅";
+            case "hot": return "🌡️";
+            case "error": return "⚠️";
+            case "ota": return "⬆️";
+            case "light": return "💡";
+            case "motion": return "🚶";
+            case "door": return "🚪";
+            case "bell": return "🔔";
+            case "smoke": return "🔥";
+            case "leak": return "💧";
+            default: return "🏠";
+        }
+    }
+
+    /**
+     * Đặc tả thong-bao-dao.md: info 4 s không rung, xếp hàng sau nhạc / hẹn giờ; warn 10 s + rung 1 nhịp, chen lên
+     * nhạc đang phát (người dùng chọn 03/12) nhưng chờ hẹn giờ / bấm giờ.
+     * alarm: đè lên nhạc / hẹn giờ, rung mạnh lặp lại tới khi chạm tắt (tối đa 60 s), xong trả lại như cũ.
+     */
+    void onHomeEvent(int level, String cat, String title, String text) {
+        String label = title.isEmpty() ? text : text.isEmpty() ? title : title + ": " + text;
+        Object[] ev = {level, homeIcon(cat), label};
+        L.i(this, "Thông báo nhà: mức " + level + ", loại " + cat);   // không ghi nội dung
+        if (level == 2) {
+            startHome(ev);
+        } else {
+            if (level == 1) vibrate(new long[]{0, 120}, -1);   // warn: rung ngay để biết, kể cả khi phải chờ hiện
+            while (homeQueue.size() >= 5) homeQueue.removeFirst();
+            homeQueue.addLast(ev);
+        }
+        updatePill();
+    }
+
+    private void startHome(Object[] ev) {
+        homeLevel = (Integer) ev[0];
+        homeEmoji = (String) ev[1];
+        homeLabel = (String) ev[2];
+        long dur = homeLevel == 2 ? 60_000 : homeLevel == 1 ? 10_000 : 4_000;
+        homeUntil = SystemClock.elapsedRealtime() + dur;
+        main.removeCallbacks(homeEnd);
+        main.postDelayed(homeEnd, dur + 50);
+        if (homeLevel == 2) vibrate(new long[]{0, 600, 300, 600, 300}, 0);   // lặp tới khi tắt
+    }
+
+    private final Runnable homeEnd = this::dismissHome;
+
+    /** Hết giờ hoặc người dùng chạm tắt báo động: trả lại nhạc / hẹn giờ, hiện tin kế trong hàng. */
+    void dismissHome() {
+        main.removeCallbacks(homeEnd);
+        if (homeLevel == 2) cancelVibrate();
+        homeUntil = 0;
+        homeLevel = -1;
+        updatePill();   // tự lấy tin kế tiếp nếu được
+    }
+
+    private void vibrate(long[] pattern, int repeat) {
+        try {
+            android.os.Vibrator v = getSystemService(android.os.Vibrator.class);
+            if (v != null) v.vibrate(android.os.VibrationEffect.createWaveform(pattern, repeat));
+        } catch (RuntimeException ignored) {
+            // máy không rung
+        }
+    }
+
+    private void cancelVibrate() {
+        try {
+            android.os.Vibrator v = getSystemService(android.os.Vibrator.class);
+            if (v != null) v.cancel();
+        } catch (RuntimeException ignored) {
+            // bỏ qua
+        }
     }
 
     /** Cửa sổ cảm ứng luôn vừa khít bề ngang viên thuốc (cửa sổ vẽ thì không nhận chạm). */
@@ -425,6 +615,10 @@ public class DropService extends Service implements IslandView.Host {
         @Override
         public void onTap() {
             pill.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+            if (homeLevel >= 0 && SystemClock.elapsedRealtime() < homeUntil) {   // chạm = tắt thông báo nhà / báo động
+                dismissHome();
+                return;
+            }
             if (panel != null) closePanel();
             else openPanel();
         }
@@ -448,7 +642,41 @@ public class DropService extends Service implements IslandView.Host {
         public void onPillWidth(int px) {
             setTouchWidth(px);
         }
+
+        @Override
+        public void onOpenMedia() {
+            pill.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+            openMediaApp();
+        }
     };
+
+    /** Mở app đang phát nhạc: màn hình phát mà app khai báo (MediaSession), không có thì mở app. */
+    void openMediaApp() {
+        MediaState m = MediaListener.current;
+        if (m == null) return;
+        try {
+            PendingIntent pi = m.controller.getSessionActivity();
+            if (pi != null) {
+                android.app.ActivityOptions o = android.app.ActivityOptions.makeBasic();
+                if (Build.VERSION.SDK_INT >= 34) {
+                    o.setPendingIntentBackgroundActivityStartMode(
+                            android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED);
+                }
+                pi.send(this, 0, null, null, null, null, o.toBundle());
+                return;
+            }
+        } catch (Exception ex) {
+            L.i(this, "Mở màn hình phát lỗi, mở app: " + ex);
+        }
+        Intent i = getPackageManager().getLaunchIntentForPackage(m.pkg);
+        if (i != null) {
+            try {
+                startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (RuntimeException ex) {
+                L.i(this, "Không mở được app nhạc: " + ex);
+            }
+        }
+    }
 
     // ---- bảng mở rộng
 
@@ -462,10 +690,13 @@ public class DropService extends Service implements IslandView.Host {
     };
     private final Runnable panelIdle = this::closePanel;
 
+    private WindowManager.LayoutParams panelLp;
+
     private void openPanel() {
         if (panel != null || pillWm == null || pill == null) return;
-        int start = MediaListener.current != null ? PanelView.TAB_MEDIA
-                : timerEnd > 0 ? PanelView.TAB_TIMER : PanelView.TAB_APPS;
+        MediaState m = MediaListener.current;
+        int start = m != null && m.playing ? PanelView.P_MUSIC
+                : timerEnd > 0 || swRunning ? PanelView.P_TIMER : PanelView.lastPage;
         PanelView v = new PanelView(this, panelHost, start);
         float dp = getResources().getDisplayMetrics().density;
         Rect screen = wm.getMaximumWindowMetrics().getBounds();
@@ -473,10 +704,13 @@ public class DropService extends Service implements IslandView.Host {
                 screen.width() - (int) (20 * dp), WindowManager.LayoutParams.WRAP_CONTENT,
                 pillType,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                         | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                         | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                 PixelFormat.TRANSLUCENT);
+        p.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
+        panelLp = p;
         p.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         p.y = (int) (4 * dp);
         p.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= 30
@@ -491,6 +725,10 @@ public class DropService extends Service implements IslandView.Host {
         }
         panel = v;
         v.animateOpen(pill.pillWidth(), PillView.pillHeightPx(this));
+        // viên đảo bị bảng che hết: thôi vẽ (đỡ GPU lúc chuyển trang), hiện lại khi bảng thu về
+        pill.postDelayed(() -> {
+            if (panel == v && pill != null) pill.setVisibility(View.INVISIBLE);
+        }, 300);
         main.removeCallbacks(panelRefresh);
         main.postDelayed(panelRefresh, 500);
         resetPanelIdle();
@@ -498,7 +736,10 @@ public class DropService extends Service implements IslandView.Host {
 
     private void resetPanelIdle() {
         main.removeCallbacks(panelIdle);
-        main.postDelayed(panelIdle, PANEL_IDLE_MS);
+        if (panel != null && panel.typing()) return;   // đang gõ: không tự đóng
+        // đang xem lời bài hát / bấm giờ: để lâu hơn
+        long ms = panel != null && (panel.page() == PanelView.P_MUSIC || panel.page() == PanelView.P_TIMER) ? 45_000 : PANEL_IDLE_MS;
+        main.postDelayed(panelIdle, ms);
     }
 
     private void closePanel() {
@@ -508,6 +749,7 @@ public class DropService extends Service implements IslandView.Host {
         main.removeCallbacks(panelRefresh);
         main.removeCallbacks(panelIdle);
         WindowManager w = pillWm;
+        if (pill != null) pill.setVisibility(View.VISIBLE);
         v.animateClose(pill != null ? pill.pillWidth() : 300, PillView.pillHeightPx(this), () -> {
             try {
                 if (w != null) w.removeViewImmediate(v);
@@ -522,6 +764,7 @@ public class DropService extends Service implements IslandView.Host {
         if (panel == null) return;
         main.removeCallbacks(panelRefresh);
         main.removeCallbacks(panelIdle);
+        if (pill != null) pill.setVisibility(View.VISIBLE);
         try {
             if (pillWm != null) pillWm.removeViewImmediate(panel);
         } catch (RuntimeException ignored) {
@@ -572,6 +815,12 @@ public class DropService extends Service implements IslandView.Host {
         }
 
         @Override
+        public void openMediaApp() {
+            closePanel();
+            DropService.this.openMediaApp();
+        }
+
+        @Override
         public boolean hasMediaAccess() {
             String s = android.provider.Settings.Secure.getString(getContentResolver(),
                     "enabled_notification_listeners");
@@ -612,14 +861,100 @@ public class DropService extends Service implements IslandView.Host {
         }
 
         @Override
+        public long timerTotal() {
+            return timerTotal;
+        }
+
+        @Override
         public void startTimer(long ms) {
-            timerEnd = SystemClock.elapsedRealtime() + ms;
-            timerTotal = ms;
-            doneUntil = 0;
-            main.removeCallbacks(timerTick);
-            main.post(timerTick);
-            if (panel != null) panel.refresh();
+            pomoPhase = -1;
+            runTimer(ms);
             L.i(DropService.this, "Hẹn giờ " + ms / 60000 + " phút");
+        }
+
+        @Override
+        public int pomoPhase() {
+            return pomoPhase;
+        }
+
+        @Override
+        public int pomoRound() {
+            return pomoRound;
+        }
+
+        @Override
+        public void startPomodoro() {
+            pomoPhase = 0;
+            pomoRound = 1;
+            runTimer(POMO_MS[0]);
+            L.i(DropService.this, "Pomodoro: bắt đầu");
+        }
+
+        @Override
+        public void skipPomodoro() {
+            if (pomoPhase < 0) return;
+            nextPomoPhase();
+        }
+
+        @Override
+        public long stopwatchElapsed() {
+            return DropService.this.stopwatchElapsed();
+        }
+
+        @Override
+        public boolean stopwatchRunning() {
+            return swRunning;
+        }
+
+        @Override
+        public void stopwatchToggle() {
+            long now = SystemClock.elapsedRealtime();
+            if (swRunning) {
+                swAccum += now - swStart;
+                swRunning = false;
+            } else {
+                swStart = now;
+                swRunning = true;
+                main.removeCallbacks(swTick);
+                main.post(swTick);
+            }
+            updatePill();
+        }
+
+        @Override
+        public void stopwatchReset() {
+            swRunning = false;
+            swAccum = 0;
+            main.removeCallbacks(swTick);
+            updatePill();
+        }
+
+        @Override
+        public void copyText(String s) {
+            selfCopyAt = SystemClock.elapsedRealtime();
+            try {
+                android.content.ClipboardManager cm = getSystemService(android.content.ClipboardManager.class);
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("IslandDrop", s));
+            } catch (RuntimeException ex) {
+                L.i(DropService.this, "Chép chữ lỗi: " + ex);
+            }
+        }
+
+        @Override
+        public void setPanelFocusable(boolean on) {
+            if (panel == null || panelLp == null || pillWm == null) return;
+            if (on) {
+                panelLp.flags &= ~WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+                main.removeCallbacks(panelIdle);
+            } else {
+                panelLp.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+                resetPanelIdle();
+            }
+            try {
+                pillWm.updateViewLayout(panel, panelLp);
+            } catch (RuntimeException ex) {
+                L.i(DropService.this, "Đổi chế độ bàn phím của bảng lỗi: " + ex);
+            }
         }
 
         @Override
@@ -635,6 +970,7 @@ public class DropService extends Service implements IslandView.Host {
         @Override
         public void cancelTimer() {
             timerEnd = 0;
+            pomoPhase = -1;
             main.removeCallbacks(timerTick);
             updatePill();
             if (panel != null) panel.refresh();
@@ -674,9 +1010,65 @@ public class DropService extends Service implements IslandView.Host {
         }
     };
 
+    private static final long[] POMO_MS = {25 * 60_000L, 5 * 60_000L, 15 * 60_000L};
+
+    private void runTimer(long ms) {
+        timerEnd = SystemClock.elapsedRealtime() + ms;
+        timerTotal = ms;
+        doneUntil = 0;
+        main.removeCallbacks(timerTick);
+        main.post(timerTick);
+        updatePill();
+        if (panel != null) panel.refresh();
+    }
+
+    /** Sang phiên Pomodoro kế: tập trung → nghỉ ngắn (phiên 1–3) / nghỉ dài (phiên 4) → tập trung. */
+    private void nextPomoPhase() {
+        if (pomoPhase == 0) {
+            pomoPhase = pomoRound >= 4 ? 2 : 1;
+        } else {
+            pomoRound = pomoPhase == 2 ? 1 : pomoRound + 1;
+            pomoPhase = 0;
+        }
+        runTimer(POMO_MS[pomoPhase]);
+    }
+
+    long stopwatchElapsed() {
+        return swAccum + (swRunning ? SystemClock.elapsedRealtime() - swStart : 0);
+    }
+
+    private final Runnable swTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!swRunning) return;
+            updatePill();
+            main.postDelayed(this, 1000 - stopwatchElapsed() % 1000 + 5);
+        }
+    };
+
+    /** Tới giờ nhắc nhở (ReminderReceiver gọi): đảo hiện chuông + tên việc 10 giây. */
+    void showEvent(String text) {
+        main.post(() -> {
+            eventEmoji = null;
+            eventLabel = text;
+            eventUntil = SystemClock.elapsedRealtime() + 10_000;
+            updatePill();
+            main.postDelayed(this::updatePill, 10_100);
+            if (pill != null) pill.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK);
+        });
+    }
+
     private void timerDone() {
         L.i(this, "Hết giờ");
+        int ph = pomoPhase;
+        doneLabel = ph == 0 ? "Nghỉ thôi!" : ph > 0 ? "Tập trung!" : "Hết giờ";
         doneUntil = SystemClock.elapsedRealtime() + 6000;
+        if (ph >= 0) {
+            // Pomodoro: tự sang phiên kế (hiện "Nghỉ thôi!" 6 s rồi đếm tiếp)
+            main.postDelayed(() -> {
+                if (pomoPhase == ph && timerEnd == 0) nextPomoPhase();
+            }, 6000);
+        }
         updatePill();
         main.postDelayed(this::updatePill, 6100);
         if (panel != null) panel.refresh();
@@ -693,8 +1085,9 @@ public class DropService extends Service implements IslandView.Host {
                 "timer", "Hẹn giờ trên đảo", NotificationManager.IMPORTANCE_HIGH));
         nm.notify(3, new Notification.Builder(this, "timer")
                 .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-                .setContentTitle("Hết giờ!")
-                .setContentText("Hẹn giờ trên đảo đã kết thúc")
+                .setContentTitle(ph < 0 ? "Hết giờ!" : doneLabel)
+                .setContentText(ph == 0 ? "Xong phiên tập trung " + pomoRound + "/4 — nghỉ " + (pomoRound >= 4 ? 15 : 5) + " phút"
+                        : ph > 0 ? "Hết giờ nghỉ — vào phiên tập trung mới" : "Hẹn giờ trên đảo đã kết thúc")
                 .setAutoCancel(true)
                 .build());
     }
@@ -805,6 +1198,7 @@ public class DropService extends Service implements IslandView.Host {
             pillType = type;
             registerPower();
             updatePill();
+            v.setPrivacy(privCam, privMic);
             L.i(this, "Đảo luôn hiện: bật (" + (a11y != null ? "lớp phủ Trợ năng" : "lớp phủ thường") + ")");
         } catch (RuntimeException ex) {
             L.i(this, "Không hiện được đảo luôn hiện: " + ex);
@@ -834,6 +1228,12 @@ public class DropService extends Service implements IslandView.Host {
         touchLp = null;
         pillWm = null;
         L.i(this, "Đảo luôn hiện: tắt");
+    }
+
+    /** Cài đặt giao diện đổi: áp dụng ngay lên viên đảo. */
+    void applySettings() {
+        Lyrics.track(MediaListener.current, IslandSettings.lyrics(this));
+        if (pill != null) pill.applySettings();
     }
 
     /** Đổi nhân vật (từ màn hình chọn nhân vật). */

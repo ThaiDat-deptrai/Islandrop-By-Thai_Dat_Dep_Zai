@@ -41,7 +41,9 @@ public class AppPickerActivity extends Activity {
 
     /** true: chọn app MỞ NHANH trên đảo luôn hiện (pins = danh sách gói đã chọn, không có "ẩn"). */
     static final String EXTRA_LAUNCHER = "launcher";
-    private boolean launcher;
+    /** true: chọn app NGÂN HÀNG (mở các app này thì tự tạm tắt Trợ năng). Dùng chung giao diện chọn của launcher. */
+    static final String EXTRA_BANK = "bank";
+    private boolean launcher, bank;
 
     private final List<Row> rows = new ArrayList<>();
     private List<String> pins;
@@ -54,8 +56,9 @@ public class AppPickerActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         dp = getResources().getDisplayMetrics().density;
-        launcher = getIntent().getBooleanExtra(EXTRA_LAUNCHER, false);
-        pins = launcher ? QuickApps.getPackages(this) : ShareTargets.getPins(this);
+        bank = getIntent().getBooleanExtra(EXTRA_BANK, false);
+        launcher = bank || getIntent().getBooleanExtra(EXTRA_LAUNCHER, false);   // cùng kiểu "chọn / bỏ"
+        pins = bank ? BankApps.get(this) : launcher ? QuickApps.getPackages(this) : ShareTargets.getPins(this);
         hidden = launcher ? new java.util.HashSet<>() : ShareTargets.getHidden(this);
 
         LinearLayout root = new LinearLayout(this);
@@ -63,7 +66,7 @@ public class AppPickerActivity extends Activity {
         root.setPadding((int) (16 * dp), (int) (48 * dp), (int) (16 * dp), 0);
 
         TextView title = new TextView(this);
-        title.setText(launcher ? "App mở nhanh trên đảo" : "Thêm app vào khay");
+        title.setText(bank ? "App ngân hàng" : launcher ? "App mở nhanh trên đảo" : "Thêm app vào khay");
         title.setTextSize(24);
         root.addView(title);
 
@@ -123,7 +126,10 @@ public class AppPickerActivity extends Activity {
             rows.clear();
             rows.addAll(out);
             sortRows();
-            header.setText(launcher
+            header.setText(bank
+                    ? "Mở app được chọn thì IslandDrop tự tạm tắt Trợ năng 5 phút để app ngân hàng chạy được.\n"
+                            + "Đã chọn sẵn các app ngân hàng / ví phổ biến có trong máy. Chạm để chọn / bỏ."
+                    : launcher
                     ? "Chạm để chọn / bỏ app hiện trên đảo. Thứ tự trên đảo theo thứ tự bạn chọn.\n"
                             + "Bật \"Đảo luôn hiện\" rồi chạm viên đảo để mở nhanh."
                     : "Chạm để đổi: Bình thường → Ghim lên đầu → Ẩn khỏi khay.\n"
@@ -151,7 +157,8 @@ public class AppPickerActivity extends Activity {
     private void cycle(Row r) {
         if (launcher) {
             if (!pins.remove(r.key)) pins.add(r.key);
-            QuickApps.setPackages(this, pins);
+            if (bank) BankApps.set(this, pins);
+            else QuickApps.setPackages(this, pins);
             adapter.notifyDataSetChanged();
             return;
         }
@@ -209,7 +216,7 @@ public class AppPickerActivity extends Activity {
         int rank = rank(r);
         if (launcher) {
             boolean on = rank == 0;
-            state.setText(on ? "Trên đảo #" + (pins.indexOf(r.key) + 1) : "Không hiện");
+            state.setText(bank ? (on ? "Ngân hàng ✓" : "—") : on ? "Trên đảo #" + (pins.indexOf(r.key) + 1) : "Không hiện");
             state.setTextColor(on ? 0xFF1E88E5 : 0xFF777777);
             row.setAlpha(1f);
             return row;

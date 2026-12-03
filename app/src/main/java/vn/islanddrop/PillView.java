@@ -2,6 +2,7 @@ package vn.islanddrop;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.text.TextUtils;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -19,9 +20,6 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.animation.PathInterpolator;
 
-import java.text.SimpleDateFormat;
-import java.util.Date;
-import java.util.Locale;
 import java.util.Random;
 
 /**
@@ -50,24 +48,99 @@ final class PillView extends View implements Choreographer.FrameCallback {
 
         /** Bề ngang viên thuốc (px) thay đổi: để chỉnh cửa sổ cảm ứng cho khớp. */
         void onPillWidth(int px);
+
+        /** Chạm ảnh bìa / cột sóng khi đang có nhạc: mở app nhạc. */
+        default void onOpenMedia() {}
     }
 
-    static final int K_IDLE = 0, K_MEDIA = 1, K_TIMER = 2, K_CHARGE = 3;
+    static final int K_IDLE = 0, K_MEDIA = 1, K_TIMER = 2, K_CHARGE = 3, K_EVENT = 4;
     static final int GREEN = 0xFF30D158;
 
     private static final float PILL_H = 34f;          // dp (Atoll 36; nhỏ hơn chút cho vừa thanh trạng thái)
+    private static final float LYRIC_H = 22f;         // dp: dòng karaoke thêm bên dưới
+    private static final float MAX_W = 276f;          // dp: rộng nhất khi hiện lời / nhắc nhở
     private static final float TOP = 2f;               // dp từ mép trên cửa sổ
     private static final float SIDE = 24f;             // dp lề hai bên cho bóng
-    private static final float IDLE_W = 184f, MEDIA_W = 212f, TIMER_W = 192f;
+    // bề ngang gốc (dp); cộng thêm "Độ rộng đảo" trong cài đặt (mặc định -16)
+    // (không còn đồng hồ bên phải → rảnh / nhạc gọn hơn trước 28 dp)
+    private static final float IDLE_W = 156f, MEDIA_W = 184f, TIMER_W = 192f;
+    private float extraW = -16f;
+    private boolean showShadow = true;
+    private String auraId = "aurora";
+
+    static final java.util.Map<String, int[]> AURAS = new java.util.LinkedHashMap<>();
+
+    static {
+        AURAS.put("none", null);
+        AURAS.put("aurora", new int[]{0xFF5B8CFF, 0xFFA066FF, 0xFF3DE1FF});
+        AURAS.put("sunset", new int[]{0xFFFF6B6B, 0xFFFFB347, 0xFFFF5E9C});
+        AURAS.put("ocean", new int[]{0xFF00C6FF, 0xFF0072FF, 0xFF00E0B0});
+        AURAS.put("neon", new int[]{0xFF39FF14, 0xFF00F0FF, 0xFFFF00E5});
+        AURAS.put("frost", new int[]{0xFFFFFFFF, 0xFF8E8E93, 0xFFD1D1D6});
+    }
+
+    /** Đọc cài đặt và áp dụng ngay (gọi lại mỗi khi người dùng đổi trong app). */
+    void applySettings() {
+        Context c = getContext();
+        extraW = IslandSettings.widthExtra(c);
+        showShadow = IslandSettings.shadow(c);
+        auraId = IslandSettings.aura(c);
+        Themes.Theme nt = Themes.get(IslandSettings.theme(c));
+        liquidOn = IslandSettings.liquidWaves(c);
+        if (nt != theme) {
+            theme = nt;
+            seasons = nt.scene != Themes.SCENE_NONE ? new Seasons(nt.scene) : null;
+            if (themeApplied) {
+                kickWave(4f);        // đổi theme: Kick(4) + loé màu nhấn như Atoll
+                glowT = 0f;
+                glowColor = nt.accent;
+            }
+        }
+        themeApplied = true;
+        lyricsPillOn = IslandSettings.lyrics(c) && IslandSettings.lyricsPill(c);
+        powerMode = IslandSettings.power(c);
+        musicWavesOn = IslandSettings.musicWaves(c);
+        reactiveOn = IslandSettings.reactive(c);
+        waveK = Math.max(10, Math.min(100, IslandSettings.waveStrength(c))) / 60f;
+        boolean bouncy = IslandSettings.bouncy(c);
+        float k = IslandSettings.fast(c) ? 1.65f : 1f;
+        // Atoll MorphSprings: bề ngang k 380 / c 24 (ζ ≈ 0.62); tắt Spring bounce → giảm chấn tới hạn
+        width.configure(380f * k, bouncy ? 24f / (2f * (float) Math.sqrt(380f)) : 1f);
+        heightS.configure(300f * k, bouncy ? 22f / (2f * (float) Math.sqrt(300f)) : 1f);   // Atoll H spring k300/c22
+        press.configure(520f * k, bouncy ? 18f / (2f * (float) Math.sqrt(520f)) : 1f);
+        applyAura();
+        width.target = baseWidth(kind) * dp;
+        shaderW = -1;
+        reportWidth();
+        kick();
+    }
+
+    private float baseWidth(int k) {
+        float b = k == K_MEDIA ? MEDIA_W : k == K_IDLE ? IDLE_W : TIMER_W;
+        b = Math.max(120f, b + extraW);
+        if (k == K_EVENT) b = Math.max(b, Math.min(MAX_W, eventW / dp + 76f));
+        if (k == K_MEDIA && lyricOn) b = Math.max(b, Math.min(MAX_W, lyricW / dp + 40f));
+        return b;
+    }
+
+    private void applyAura() {
+        int[] own = character.aura();
+        int[] pal = own != null ? own : AURAS.get(auraId);
+        auraOff = pal == null;
+        auraColors = pal != null ? pal : Characters.AURORA;
+        shaderW = -1;
+    }
+
+    private boolean auraOff;
 
     private final Listener listener;
     private final float dp;
     private final Spring width;
+    private final Spring heightS;                      // cao thêm khi hiện dòng karaoke
     private final Spring press = new Spring(100f, 520f, 18f / (2f * (float) Math.sqrt(520f)), 0.15f);
     private final Spring jump = new Spring(0f, 260f, 9f / (2f * (float) Math.sqrt(260f)), 0.05f);
 
     private final Paint body = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint shadow = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint aura = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint auraLine = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -79,7 +152,6 @@ final class PillView extends View implements Choreographer.FrameCallback {
     private final RectF tmp = new RectF();
     private final Matrix m = new Matrix();
     private final GestureDetector gestures;
-    private final SimpleDateFormat clockFmt = new SimpleDateFormat("HH:mm", Locale.US);
     private final Random rng = new Random();
     private final PathInterpolator cssEase = new PathInterpolator(0.25f, 0.1f, 0.25f, 1f);
     private final PathInterpolator contentEase = new PathInterpolator(0.16f, 1f, 0.3f, 1f);
@@ -97,7 +169,7 @@ final class PillView extends View implements Choreographer.FrameCallback {
     // shader aura/viền được tạo lại chỉ khi kích thước đổi (tiết kiệm RAM, không tạo mới mỗi khung hình)
     private ComposeShader auraShader, auraLineShader;
     private LinearGradient rimShader;
-    private float shaderW = -1, shaderL = -1;
+    private float shaderW = -1, shaderL = -1, shaderH = -1;
     private final Matrix auraM = new Matrix();
     private int[] auraColors = Characters.AURORA;
 
@@ -115,6 +187,8 @@ final class PillView extends View implements Choreographer.FrameCallback {
     private float emotionT = -1f;
     private boolean frameScheduled;
     private long lastNs;
+    private int powerMode = 1;          // 0 tiết kiệm, 1 cân bằng, 2 mượt nhất
+    private float auraClock;            // thời gian của ánh sáng (đứng yên ở chế độ Tiết kiệm)
     private int lastReportedW = -1;
 
     PillView(Context c, Listener l) {
@@ -122,9 +196,12 @@ final class PillView extends View implements Choreographer.FrameCallback {
         listener = l;
         dp = c.getResources().getDisplayMetrics().density;
         width = new Spring(IDLE_W * dp, 380f, 24f / (2f * (float) Math.sqrt(380f)), 0.15f * dp);
+        heightS = new Spring(PILL_H * dp, 300f, 22f / (2f * (float) Math.sqrt(300f)), 0.15f * dp);
+        lyricPaint.setTextSize(12.5f * c.getResources().getDisplayMetrics().scaledDensity);
+        lyricPaint.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+        lyricPaint.setTextAlign(Paint.Align.LEFT);
 
         body.setColor(Color.BLACK);
-        shadow.setColor(Color.BLACK);
         rim.setStyle(Paint.Style.STROKE);
         rim.setStrokeWidth(1f * dp);
         auraLine.setStyle(Paint.Style.STROKE);
@@ -141,6 +218,7 @@ final class PillView extends View implements Choreographer.FrameCallback {
         }
         setLayerType(LAYER_TYPE_HARDWARE, null);
         cs.greet = 0f;                                         // chào khi vừa hiện
+        applySettings();
 
         gestures = new GestureDetector(c, new GestureDetector.SimpleOnGestureListener() {
             @Override
@@ -154,6 +232,7 @@ final class PillView extends View implements Choreographer.FrameCallback {
             public boolean onSingleTapUp(MotionEvent e) {
                 // như Atoll: chạm trúng nhân vật (±4) thì nhân vật thể hiện cảm xúc, chạm chỗ khác thì mở đảo
                 if (touchOnCharacter) emote();
+                else if (touchOnMusic) listener.onOpenMedia();
                 else listener.onTap();
                 return true;
             }
@@ -174,12 +253,12 @@ final class PillView extends View implements Choreographer.FrameCallback {
 
     static int windowWidthPx(Context c) {
         float d = c.getResources().getDisplayMetrics().density;
-        return (int) ((MEDIA_W + 2 * SIDE) * d);
+        return (int) ((MAX_W + 2 * SIDE) * d);
     }
 
     static int windowHeightPx(Context c) {
         float d = c.getResources().getDisplayMetrics().density;
-        return (int) ((TOP + PILL_H + 30f) * d);
+        return (int) ((TOP + PILL_H + LYRIC_H + 30f) * d);
     }
 
     static int pillHeightPx(Context c) {
@@ -199,8 +278,7 @@ final class PillView extends View implements Choreographer.FrameCallback {
 
     void setCharacter(String id) {
         character = Characters.get(id);
-        auraColors = character.aura() != null ? character.aura() : Characters.AURORA;
-        shaderW = -1;                                // màu aura đổi: dựng lại shader
+        applyAura();                                 // màu aura đổi: dựng lại shader
         cs.greet = 0f;
         kick();
     }
@@ -212,6 +290,11 @@ final class PillView extends View implements Choreographer.FrameCallback {
         this.kind = kind;
         this.playing = playing;
         this.label = label == null ? "" : label;
+        if (kind == K_EVENT) {
+            android.text.TextPaint tp = new android.text.TextPaint(text);
+            this.label = TextUtils.ellipsize(this.label, tp, (MAX_W - 76f) * dp, TextUtils.TruncateAt.END).toString();
+            eventW = text.measureText(this.label);
+        }
         this.progress = Math.max(0f, Math.min(0.9999f, progress));
         if (art != this.art) {
             this.art = art;
@@ -228,7 +311,7 @@ final class PillView extends View implements Choreographer.FrameCallback {
         }
         this.trackKey = kind == K_MEDIA ? trackKey : this.trackKey;
 
-        width.target = (kind == K_MEDIA ? MEDIA_W : kind == K_IDLE ? IDLE_W : TIMER_W) * dp;
+        width.target = baseWidth(kind) * dp;
         if (kindChanged) {
             // MorphPush: cú "đẩy" nhỏ mỗi lần đổi trạng thái
             press.velocity -= width.target > oldTarget ? 160f : 100f;
@@ -256,9 +339,20 @@ final class PillView extends View implements Choreographer.FrameCallback {
             float boxL = getWidth() / 2f - width.value / 2f + 15 * dp;
             touchOnCharacter = (kind == K_IDLE || kind == K_MEDIA) && !"none".equals(character.id)
                     && x >= boxL - 4 * dp && x <= boxL + 34 * dp;
+            // ảnh bìa (sau nhân vật) hoặc cột sóng (mép phải) → mở app nhạc
+            float artL = boxL + ("none".equals(character.id) ? 0 : 30 * dp) + 6 * dp;
+            float barsR = getWidth() / 2f + width.value / 2f - 15 * dp;
+            touchOnMusic = kind == K_MEDIA && !touchOnCharacter
+                    && ((x >= artL - 6 * dp && x <= artL + 28 * dp) || (x >= barsR - 26 * dp && x <= barsR + 12 * dp));
             lookTX = Math.max(-1f, Math.min(1f, (x - getWidth() / 2f) / (85f * dp)));
             lookTY = 0.6f;
             nextLook = t + 2.5f;
+            // Atoll: nhấn → Kick(1.4) + gợn chạm (khi bật Sóng lỏng)
+            kickWave(1.4f);
+            if (liquidOn) {
+                clickT = 0f;
+                clickX = x;
+            }
         }
         boolean r = gestures.onTouchEvent(e);
         if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
@@ -268,7 +362,7 @@ final class PillView extends View implements Choreographer.FrameCallback {
         return r;
     }
 
-    private boolean touchOnCharacter;
+    private boolean touchOnCharacter, touchOnMusic;
 
     /** Emote của Atoll: cảm xúc ngẫu nhiên (không lặp lại cái trước), 2.4s; ngạc nhiên nhảy cao hơn. */
     private void emote() {
@@ -295,20 +389,26 @@ final class PillView extends View implements Choreographer.FrameCallback {
 
     // ---------------------------------------------------------------- khung hình
 
+    /** Có thay đổi: vẽ ngay ở khung kế tiếp (huỷ lịch "ngủ" dài của chế độ Tiết kiệm nếu đang chờ). */
     private void kick() {
-        if (frameScheduled) return;
+        Choreographer ch = Choreographer.getInstance();
+        if (frameScheduled) ch.removeFrameCallback(this);
         frameScheduled = true;
-        lastNs = 0;
-        Choreographer.getInstance().postFrameCallback(this);
+        ch.postFrameCallback(this);
     }
 
     @Override
     public void doFrame(long now) {
         frameScheduled = false;
-        float dt = lastNs == 0 ? 1f / 60f : Math.min((now - lastNs) / 1e9f, 0.05f);
+        // real: thời gian thật (chế độ Tiết kiệm có thể ngủ tới ~1 s giữa 2 khung); dt kẹp cho vật lý
+        float real = lastNs == 0 ? 1f / 60f : Math.min((now - lastNs) / 1e9f, 1.2f);
+        float dt = Math.min(real, 0.05f);
         lastNs = now;
-        t += dt;
+        t += real;
+        if (powerMode != 0) auraClock += real;   // Tiết kiệm: ánh sáng đứng yên
+        stepLyric(dt);
         boolean moving = width.step(dt);
+        moving |= heightS.step(dt);
         moving |= press.step(dt);
         moving |= jump.step(dt);
         if (!moving && lastReportedW != (int) Math.ceil(width.value)) reportWidth();
@@ -316,21 +416,119 @@ final class PillView extends View implements Choreographer.FrameCallback {
         stepMusic(dt);
         auraIn = Math.min(1f, auraIn + dt / 0.7f);
         if (glowT >= 0f) glowT = glowT + dt > 1.3f ? -1f : glowT + dt;
+        if (glowT < 0f && kind == K_EVENT && eventAlarm) {   // báo động: quầng đỏ loé lặp lại
+            glowT = 0f;
+            glowColor = 0xFFFF453A;
+        }
         if (enterT >= 0f) enterT = enterT + dt > 0.7f ? -1f : enterT + dt;
+        // sóng lỏng: ripple giảm e^(−2.3·dt), pha +7.5·dt
+        if (ripple > 0f) {
+            ripple *= (float) Math.exp(-2.3 * dt);
+            if (ripple < 0.03f) ripple = 0f;
+        }
+        ripplePhase += 7.5f * dt;
+        if (clickT >= 0f) clickT = clickT + dt > 0.72f ? -1f : clickT + dt;
+        // cảnh 4 mùa: cập nhật MỖI khung hình theo thời gian thật (15 fps của Atoll trông giật trên màn 120 Hz)
+        if (seasons != null && powerMode != 0) seasons.step(dt, width.value / dp, heightS.value / dp);
         invalidate();
         if (isAttachedToWindow()) {
             frameScheduled = true;
-            // aura luôn trượt/thở; khi không có gì động mạnh thì 30 fps cho nhẹ máy
             boolean lively = moving || playing || glowT >= 0 || enterT >= 0 || cs.emotion >= 0 || cs.greet >= 0
-                    || cs.happy > 0 || cs.blink > 0;
-            if (lively) {
-                Choreographer.getInstance().postFrameCallback(this);
-            } else {
-                lastNs = 0;
-                t += 1f / 30f;
-                Choreographer.getInstance().postFrameCallbackDelayed(this, 33);
+                    || cs.happy > 0 || cs.blink > 0 || ripple > 0 || clickT >= 0 || lyricT < 1f || kind == K_EVENT;
+            // Mọi độ trễ là bội số vsync (120 Hz): 12 ms → khung kế 16.7 ms (60 fps), 28 ms → 33 ms (30 fps).
+            Choreographer ch = Choreographer.getInstance();
+            if (powerMode == 2) {                       // Mượt nhất
+                if (lively) ch.postFrameCallback(this);  // full 120 Hz
+                else ch.postFrameCallbackDelayed(this, seasons != null ? 12 : 28);
+            } else if (powerMode == 1) {                // Cân bằng
+                if (lively) ch.postFrameCallbackDelayed(this, 12);         // 60 fps
+                else ch.postFrameCallbackDelayed(this, seasons != null ? 20 : 28);   // ~40 / 30 fps
+            } else {                                    // Tiết kiệm pin
+                if (lively) {
+                    ch.postFrameCallbackDelayed(this, 28);                 // 30 fps
+                } else {
+                    // ngủ tới lần chớp mắt / đảo mắt kế tiếp (tối đa 1 s): gần như không tốn CPU/GPU
+                    long ms = (long) ((Math.min(nextBlink, nextLook) - t) * 1000f);
+                    ch.postFrameCallbackDelayed(this, Math.max(28, Math.min(1000, ms)));
+                }
             }
         }
+    }
+
+    // ---------------------------------------------------------------- karaoke trên đảo
+
+    private boolean lyricsPillOn = true, lyricOn;
+    private final android.text.TextPaint lyricPaint = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
+    private Lyrics.Result lyricRes;
+    private int lyricIdx = Integer.MIN_VALUE;
+    private String lyricText = "", lyricOld = "";
+    private float lyricW, lyricOldW, lyricT = 9f, lyricProg;
+    private float eventW;
+
+    /**
+     * Karaoke thu gọn của Atoll (CompactLyricLine): dòng mới nảy lên 13·e^(−8.5t)·cos(13t), phóng 1−0.07·e^(−9t),
+     * rõ dần trong 0.16 s; dòng cũ trượt lên 11 dp và mờ từ 0.55 trong 0.22 s; phần đã hát sáng dần.
+     * Mỗi dòng mới: bề ngang co giãn theo chữ + Kick(0.7).
+     */
+    private void stepLyric(float dt) {
+        lyricT += dt;
+        MediaState m = MediaListener.current;
+        Lyrics.Result res = Lyrics.current();
+        // chỉ hiện khi ĐANG PHÁT: tạm dừng thì thu dòng lời lại (app nhạc chạy ngầm vẫn giữ đảo nhạc)
+        boolean want = lyricsPillOn && kind == K_MEDIA && m != null && m.playing && res.status == Lyrics.SYNCED;
+        if (want != lyricOn) {
+            lyricOn = want;
+            heightS.target = (PILL_H + (want ? LYRIC_H : 0f)) * dp;
+            press.velocity -= 100f;          // MorphPush
+            if (!want) lyricIdx = Integer.MIN_VALUE;
+            width.target = baseWidth(kind) * dp;
+            reportWidth();
+        }
+        if (!want) return;
+        long pos = m.currentPosition() + 200;
+        int i = res.lineAt(pos);
+        if (res != lyricRes || i != lyricIdx) {
+            lyricRes = res;
+            lyricIdx = i;
+            lyricOld = lyricText;
+            lyricOldW = lyricW;
+            String s = i >= 0 && !res.lines[i].isEmpty() ? res.lines[i] : "♪";
+            lyricText = TextUtils.ellipsize(s, lyricPaint, (MAX_W - 40f) * dp, TextUtils.TruncateAt.END).toString();
+            lyricW = lyricPaint.measureText(lyricText);
+            lyricT = 0f;
+            width.target = baseWidth(kind) * dp;
+            reportWidth();
+            kickWave(0.7f);
+        }
+        lyricProg = i >= 0 ? res.progress(i, pos) : 0f;
+    }
+
+    private void drawLyric(Canvas c, float l, float w, float y, float enterAlpha) {
+        float cx = l + w / 2f;
+        float base = y - (lyricPaint.descent() + lyricPaint.ascent()) / 2f;
+        int fg = theme.fg();
+        // dòng cũ trượt lên, mờ đi
+        if (lyricT < 0.22f && !lyricOld.isEmpty()) {
+            float k = lyricT / 0.22f;
+            lyricPaint.setColor(fg);
+            lyricPaint.setAlpha((int) (255 * 0.55f * (1f - k) * enterAlpha));
+            c.drawText(lyricOld, cx - lyricOldW / 2f, base - 11 * dp * k, lyricPaint);
+        }
+        float rise = 13f * (float) Math.exp(-8.5f * lyricT) * (float) Math.cos(13f * lyricT) * dp;
+        float sc = 1f - 0.07f * (float) Math.exp(-9f * lyricT);
+        float a = Math.min(1f, lyricT / 0.16f) * enterAlpha;
+        int s = c.save();
+        c.scale(sc, sc, cx, y);
+        float x0 = cx - lyricW / 2f, by = base + rise;
+        // chưa hát: mờ; đã hát: sáng (cắt theo tiến độ dòng)
+        lyricPaint.setColor(fg);
+        lyricPaint.setAlpha((int) (255 * 0.42f * a));
+        c.drawText(lyricText, x0, by, lyricPaint);
+        c.clipRect(x0 - 2 * dp, y - 20 * dp, x0 + lyricW * lyricProg, y + 20 * dp);
+        lyricPaint.setColor(theme.dark ? Color.WHITE : 0xFF000000);
+        lyricPaint.setAlpha((int) (255 * a));
+        c.drawText(lyricText, x0, by, lyricPaint);
+        c.restoreToCount(s);
     }
 
     private void stepCharacter(float dt) {
@@ -404,10 +602,11 @@ final class PillView extends View implements Choreographer.FrameCallback {
     @Override
     protected void onDraw(Canvas c) {
         float w = Math.min(width.value, getWidth() - 2 * SIDE * dp);
-        float h = PILL_H * dp;
+        float h = heightS.value;                 // 34 dp, cao thêm 22 dp khi hiện karaoke
+        float rowH = PILL_H * dp;
         float cx = getWidth() / 2f;
         float top = TOP * dp;
-        float r = h / 2f;
+        float r = rowH / 2f;
         float l = cx - w / 2f;
 
         // hiệu ứng vào lại (MorphIn): trễ 90 ms, rõ dần 350 ms, phóng 0.9 → 1 trong 600 ms
@@ -421,35 +620,245 @@ final class PillView extends View implements Choreographer.FrameCallback {
         int save = c.save();
         c.scale(sc, sc, cx, top);   // gốc phóng: giữa mép trên
 
-        float bump = audioLevel > 0.02f ? audioLevel * 5.5f * dp : 0f;
-        float bumpX = cx + (float) Math.sin(dripPhase * 0.6f) * w * 0.22f;
-        buildShape(shape, l, top, w, h, r, bump, bumpX);
+        // hình dạng: sóng lỏng (LiquidGeometry) khi bật và đang gợn / có nhạc; không thì viên thuốc + bọng nhạc
+        boolean musicOn = reactiveOn && musicWavesOn;
+        if (liquidOn && (ripple > 0f || (musicOn && kind == K_MEDIA && playing))) {
+            buildLiquid(shape, l, top, w / dp, h / dp, PILL_H / 2f);
+        } else {
+            float bump = musicOn && audioLevel > 0.02f ? audioLevel * 5.5f * dp : 0f;
+            float bumpX = cx + (float) Math.sin(dripPhase * 0.6f) * w * 0.22f;
+            buildShape(shape, l, top, w, h, r, bump, bumpX);
+        }
 
-        // ---- bóng (ngoài viên thuốc) — bài mới thì loé màu ảnh bìa rồi về đen
+        // ---- bóng: chỉ vẽ BÊN NGOÀI viên thuốc (thân kính nửa trong suốt không bị lộ đen)
+        //      tối thường 0.38/34/6; kính & sáng 0.18/24/8; bài mới loé màu ảnh bìa
+        boolean soft = theme.softShadow();
+        float baseA = soft ? 0.18f : 0.38f, baseBlur = soft ? 12f : 17f, baseDy = soft ? 8f : 6f;
         float g = glowT >= 0f ? 1f - (float) Math.pow(1f - glowT / 1.3f, 3) : 1f;
         int shCol = glowT >= 0f ? lerpColor(glowColor, Color.BLACK, g) : Color.BLACK;
-        float shA = glowT >= 0f ? 1f + (0.38f - 1f) * g : 0.38f;
-        float shBlur = (glowT >= 0f ? 26f + (17f - 26f) * g : 17f) * dp;
-        float shDy = (glowT >= 0f ? 6f * g : 6f) * dp;
-        shadow.setShadowLayer(shBlur, 0, shDy, withAlpha(shCol, (int) (255 * shA * enterAlpha)));
-        c.drawPath(shape, shadow);
+        float shA = glowT >= 0f ? 1f + (baseA - 1f) * g : baseA;
+        shadowBlur = baseBlur * dp;
+        float shDy = (glowT >= 0f ? baseDy * g : baseDy) * dp;
+        if (showShadow || glowT >= 0f) {
+            int s2 = c.save();
+            c.clipOutPath(shape);
+            // Bóng mờ dựng SẴN thành ảnh (9-patch kéo giãn ngang) thay cho setShadowLayer: setShadowLayer
+            // trên Path đổi mỗi khung hình bắt GPU làm mờ lại + giữ mặt nạ mới -> bộ nhớ GL phình hàng trăm MB.
+            // Loé màu: trộn ảnh mờ thường và ảnh mờ 26 dp theo tiến độ (không dựng lại mỗi khung).
+            int alpha = (int) (255 * shA * enterAlpha);
+            if (glowT >= 0f) {
+                drawShadow(c, true, l, top, w, h, r, shDy, withAlpha(shCol, (int) (alpha * (1f - g))));
+                drawShadow(c, false, l, top, w, h, r, shDy, withAlpha(shCol, (int) (alpha * g)));
+            } else {
+                drawShadow(c, false, l, top, w, h, r, shDy, withAlpha(shCol, alpha));
+            }
+            c.restoreToCount(s2);
+        }
 
-        // ---- thân + viền trên trắng mờ
-        body.setAlpha((int) (255 * enterAlpha));
+        // ---- thân (màu theme, kính thì nửa trong suốt)
+        int fill = theme.fill();
+        body.setColor(fill);
+        body.setAlpha((int) (Color.alpha(fill) * enterAlpha));
         c.drawPath(shape, body);
         ensureShaders(l, top, w, h);
-        rim.setAlpha((int) (255 * enterAlpha));
-        c.drawPath(shape, rim);
 
-        // ---- aura
         c.save();
         c.clipPath(shape);
-        drawAura(c, l, top, w, h, enterAlpha);
-
-        // ---- nội dung (cắt theo viên thuốc)
-        drawContent(c, l, top, w, h, r, enterAlpha);
+        // ---- cảnh 4 mùa (trên thân, dưới nội dung)
+        if (seasons != null) {
+            int s3 = c.save();
+            c.translate(l, top);
+            c.scale(dp, dp);
+            seasons.draw(c);
+            c.restoreToCount(s3);
+        }
+        // ---- Liquid glass: viền sáng trong + vệt sáng mép trên + lớp bóng (SeasonView "liquid")
+        if (theme.glass == Themes.GLASS_LIQUID) drawLiquidGlass(c, top, enterAlpha);
+        // ---- aura
+        if (!auraOff) drawAura(c, l, top, w, h, enterAlpha);
+        // ---- nội dung
+        drawContent(c, l, top, w, rowH, r, enterAlpha);
+        // ---- dòng karaoke (hiện dần theo chiều cao)
+        float extra = h - rowH;
+        if (extra > 2 * dp && !lyricText.isEmpty()) {
+            drawLyric(c, l, w, top + rowH + extra / 2f - 3 * dp, enterAlpha * Math.min(1f, extra / (LYRIC_H * dp)));
+        }
+        // ---- gợn chạm (chỉ khi bật Sóng lỏng)
+        if (clickT >= 0f) drawClickRipple(c, w, h, top);
         c.restore();
+
+        // ---- viền 1 px (tối: gradient trắng #24→#06; sáng: #16000000)
+        rim.setAlpha((int) (255 * enterAlpha));
+        c.drawPath(shape, rim);
         c.restoreToCount(save);
+    }
+
+    // ---------------------------------------------------------------- bóng dựng sẵn (9-patch)
+
+    private float shadowBlur;
+    private final Bitmap[] shBmp = new Bitmap[2];        // [0] bóng thường, [1] bóng loé 26 dp
+    private final float[] shKey = {-1, -1};               // blur*1000 + h: dựng lại khi đổi theme/chiều cao
+    private final int[] shPad = new int[2], shCap = new int[2];
+    private final Paint shPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final android.graphics.Rect shSrc = new android.graphics.Rect();
+    private final RectF shDst = new RectF();
+    private final int[] shSx = new int[4];
+    private final float[] shDx = new float[4], shDy = new float[4];
+
+    private void drawShadow(Canvas c, boolean glow, float l, float top, float w, float h, float r, float dy, int color) {
+        if (Color.alpha(color) == 0) return;
+        int i = glow ? 1 : 0;
+        float blur = glow ? 26f * dp : shadowBlur;
+        r = Math.round(Math.min(r, h / 2f));
+        float key = blur * 1000f + r;
+        if (shBmp[i] == null || shKey[i] != key) {
+            // ảnh vuông nhỏ: 4 góc mờ + 2 px giữa để kéo giãn (9-patch) → đổi rộng / cao không phải dựng lại
+            int pad = (int) Math.ceil(blur * 1.2f);
+            int cap = (int) Math.ceil(r) + pad;
+            int bw = cap * 2 + 2;
+            if (shBmp[i] != null) shBmp[i].recycle();
+            Bitmap b = Bitmap.createBitmap(bw, bw, Bitmap.Config.ALPHA_8);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setMaskFilter(new android.graphics.BlurMaskFilter(blur * 0.75f, android.graphics.BlurMaskFilter.Blur.NORMAL));
+            new Canvas(b).drawRoundRect(pad, pad, bw - pad, bw - pad, r, r, p);
+            shBmp[i] = b;
+            shKey[i] = key;
+            shPad[i] = pad;
+            shCap[i] = cap;
+        }
+        Bitmap b = shBmp[i];
+        int pad = shPad[i], cap = shCap[i], bw = b.getWidth();
+        float x0 = l - pad, y0 = top - pad + dy, x1 = l + w + pad, y1 = top + h + pad + dy;
+        shPaint.setColor(color);
+        int[] sx = shSx;
+        float[] dx = shDx, dyy = shDy;
+        sx[0] = 0; sx[1] = cap; sx[2] = cap + 2; sx[3] = bw;
+        dx[0] = x0; dx[1] = x0 + cap; dx[2] = x1 - cap; dx[3] = x1;
+        dyy[0] = y0; dyy[1] = y0 + cap; dyy[2] = y1 - cap; dyy[3] = y1;
+        for (int row = 0; row < 3; row++) {
+            for (int col = 0; col < 3; col++) {
+                if (dx[col + 1] <= dx[col] || dyy[row + 1] <= dyy[row]) continue;
+                shSrc.set(sx[col], sx[row], sx[col + 1], sx[row + 1]);
+                shDst.set(dx[col], dyy[row], dx[col + 1], dyy[row + 1]);
+                c.drawBitmap(b, shSrc, shDst, shPaint);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- theme / kính / sóng lỏng
+
+    private Themes.Theme theme = Themes.DEFAULT;
+    private boolean themeApplied;
+    private Seasons seasons;
+    private boolean liquidOn, musicWavesOn = true, reactiveOn = true;
+    private float waveK = 1f;
+    private float ripple, ripplePhase;
+    private float clickT = -1f, clickX;
+    private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint topLine = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint sheen = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint clickPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private android.graphics.RadialGradient clickShader;
+
+    /** Kick của Atoll: gợn sóng viền (chỉ có tác dụng khi bật Sóng lỏng). */
+    void kickWave(float px) {
+        if (!liquidOn) return;
+        ripple = Math.min(7f * waveK, ripple + px * waveK);
+        kick();
+    }
+
+    private void drawLiquidGlass(Canvas c, float top, float enterAlpha) {
+        boolean dark = theme.dark;
+        ringPaint.setStyle(Paint.Style.STROKE);
+        ringPaint.setStrokeWidth(2f * dp);
+        ringPaint.setColor(dark ? 0x2EFFFFFF : 0x59FFFFFF);
+        ringPaint.setAlpha((int) ((dark ? 0x2E : 0x59) * enterAlpha));
+        c.drawPath(shape, ringPaint);
+        topLine.setStyle(Paint.Style.STROKE);
+        topLine.setStrokeWidth(3f * dp);
+        topLine.setAlpha((int) (255 * enterAlpha));
+        c.drawPath(shape, topLine);
+        sheen.setAlpha((int) (255 * enterAlpha));
+        c.drawPath(shape, sheen);
+    }
+
+    /** Gợn chạm: hình tròn bán kính max(W,H)·0.85 phóng 0.04→1 trong 700 ms, mờ dần từ 160 ms trong 560 ms. */
+    private void drawClickRipple(Canvas c, float w, float h, float top) {
+        float k = 1f - (float) Math.pow(1f - Math.min(1f, clickT / 0.7f), 3);
+        float a = clickT < 0.16f ? 1f : Math.max(0f, 1f - (clickT - 0.16f) / 0.56f);
+        if (clickShader == null) {
+            int base = theme.dark ? 0xFFFFFF : 0x000000;
+            clickShader = new android.graphics.RadialGradient(0, 0, 1,
+                    new int[]{base, 0x16000000 | base, 0x30000000 | base, base},
+                    new float[]{0f, 0.72f, 0.93f, 1f}, Shader.TileMode.CLAMP);
+        }
+        float rad = Math.max(w, h) * 0.85f * (0.04f + 0.96f * k);
+        int s = c.save();
+        c.translate(clickX, top + h / 2f);
+        c.scale(rad, rad);
+        clickPaint.setShader(clickShader);
+        clickPaint.setAlpha((int) (255 * a));
+        c.drawCircle(0, 0, 1, clickPaint);
+        c.restoreToCount(s);
+    }
+
+    /**
+     * LiquidGeometry của Atoll: lấy mẫu quanh chu vi (cạnh thẳng mỗi 5 dp, cung n = max(4, R·π/2/4)),
+     * đẩy mỗi điểm theo pháp tuyến: gợn = ripple·(0.3+0.7·y/H)·sin(2π·waves·s/L − phase);
+     * mép dưới thêm "giọt" theo nhạc. Toạ độ tính theo dp rồi đổi sang px.
+     */
+    private void buildLiquid(Path p, float l, float top, float W, float H, float R) {
+        R = Math.min(R, H / 2f);
+        float L = 2 * (W - 2 * R) + 2 * (H - 2 * R) + (float) (2 * Math.PI * R);
+        int waves = Math.max(3, Math.round(L / 150f));
+        boolean playingNow = kind == K_MEDIA && playing && reactiveOn && musicWavesOn;
+        float drip = (playingNow ? 1.2f + 9f * audioLevel : (musicWavesOn ? 9f * audioLevel : 0f)) * waveK;
+        p.reset();
+        liqS = 0f;
+        liqFirst = true;
+        // trên: trái → phải
+        for (float x = R; x <= W - R; x += 5) liq(p, l, top, x, 0, 0, -1, W, H, R, L, waves, drip, false);
+        arcPts(p, l, top, W - R, R, R, -90, 0, W, H, L, waves, drip);
+        for (float y = R; y <= H - R; y += 5) liq(p, l, top, W, y, 1, 0, W, H, R, L, waves, drip, false);
+        arcPts(p, l, top, W - R, H - R, R, 0, 90, W, H, L, waves, drip);
+        for (float x = W - R; x >= R; x -= 5) liq(p, l, top, x, H, 0, 1, W, H, R, L, waves, drip, true);
+        arcPts(p, l, top, R, H - R, R, 90, 180, W, H, L, waves, drip);
+        for (float y = H - R; y >= R; y -= 5) liq(p, l, top, 0, y, -1, 0, W, H, R, L, waves, drip, false);
+        arcPts(p, l, top, R, R, R, 180, 270, W, H, L, waves, drip);
+        p.close();
+    }
+
+    private float liqS, liqPX, liqPY;
+    private boolean liqFirst;
+
+    private void arcPts(Path p, float l, float top, float cxx, float cyy, float R, float a0, float a1,
+                        float W, float H, float L, int waves, float drip) {
+        int n = Math.max(4, (int) (R * Math.PI / 2 / 4));
+        for (int i = 1; i <= n; i++) {
+            double a = Math.toRadians(a0 + (a1 - a0) * i / n);
+            float nx = (float) Math.cos(a), ny = (float) Math.sin(a);
+            liq(p, l, top, cxx + nx * R, cyy + ny * R, nx, ny, W, H, R, L, waves, drip, false);
+        }
+    }
+
+    private void liq(Path p, float l, float top, float x, float y, float nx, float ny,
+                     float W, float H, float R, float L, int waves, float drip, boolean bottom) {
+        if (!liqFirst) liqS += (float) Math.hypot(x - liqPX, y - liqPY);
+        liqPX = x;
+        liqPY = y;
+        float d = ripple * (0.3f + 0.7f * y / H) * (float) Math.sin(2 * Math.PI * waves * liqS / L - ripplePhase);
+        if (bottom && drip > 0f) {
+            float bt = (W - R - x) / Math.max(1f, W - 2 * R);
+            d += Math.max(0f, drip * (float) Math.sin(Math.PI * bt)
+                    * (0.55f + 0.45f * (float) Math.sin(9 * bt + dripPhase) * (float) Math.cos(4 * bt - 0.7f * dripPhase)));
+        }
+        float px = l + (x + nx * d) * dp, py = top + (y + ny * d) * dp;
+        if (liqFirst) {
+            p.moveTo(px, py);
+            liqFirst = false;
+        } else {
+            p.lineTo(px, py);
+        }
     }
 
     /** Viên thuốc; mép dưới có một bọng phồng khi có nhạc (PillGeometry của Atoll). */
@@ -483,9 +892,11 @@ final class PillView extends View implements Choreographer.FrameCallback {
      * mặt nạ là gradient dọc nên dịch ngang không ảnh hưởng.
      */
     private void ensureShaders(float l, float top, float w, float h) {
-        if (Math.abs(w - shaderW) < 0.5f && Math.abs(l - shaderL) < 0.5f && auraShader != null) return;
+        if (Math.abs(w - shaderW) < 0.5f && Math.abs(l - shaderL) < 0.5f && Math.abs(h - shaderH) < 0.5f
+                && auraShader != null) return;
         shaderW = w;
         shaderL = l;
+        shaderH = h;
         float band = Math.max(1f, w / 2f);
         int[] cols = {auraColors[0], auraColors[1], auraColors[2], auraColors[0]};
         LinearGradient colors = new LinearGradient(l, 0, l + band, 0, cols, null, Shader.TileMode.REPEAT);
@@ -497,7 +908,12 @@ final class PillView extends View implements Choreographer.FrameCallback {
         LinearGradient lineMask = new LinearGradient(0, top, 0, top + h,
                 new int[]{0x00000000, 0x00000000, 0xFF000000}, new float[]{0f, 0.45f, 1f}, Shader.TileMode.CLAMP);
         auraLineShader = new ComposeShader(colors2, lineMask, PorterDuff.Mode.DST_IN);
-        rimShader = new LinearGradient(0, top, 0, top + h * 0.7f, 0x24FFFFFF, 0x06FFFFFF, Shader.TileMode.CLAMP);
+        rimShader = new LinearGradient(0, top, 0, top + h * 0.7f, theme.rimTop(), theme.rimBottom(), Shader.TileMode.CLAMP);
+        int lineA = theme.dark ? 0x4D : 0x8C;
+        topLine.setShader(new LinearGradient(0, top, 0, top + Math.min(h * 0.6f, 30 * dp),
+                (lineA << 24) | 0xFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
+        sheen.setShader(new LinearGradient(0, top, 0, top + h, 0x12FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
+        clickShader = null;
         aura.setShader(auraShader);
         auraLine.setShader(auraLineShader);
         rim.setShader(rimShader);
@@ -505,11 +921,11 @@ final class PillView extends View implements Choreographer.FrameCallback {
 
     private void drawAura(Canvas c, float l, float top, float w, float h, float enterAlpha) {
         float band = Math.max(1f, w / 2f);
-        auraM.setTranslate((t % 4f) / 4f * band, 0);   // trượt sang phải 1 chu kỳ mỗi 4s
+        auraM.setTranslate((auraClock % 4f) / 4f * band, 0);   // trượt sang phải 1 chu kỳ mỗi 4s
         auraShader.setLocalMatrix(auraM);
         auraLineShader.setLocalMatrix(auraM);
         // thở: 0.45 ↔ 0.9, 3s mỗi chiều, sine in-out
-        float breath = 0.675f - 0.225f * (float) Math.cos(Math.PI * t / 3.0);
+        float breath = 0.675f - 0.225f * (float) Math.cos(Math.PI * auraClock / 3.0);
         aura.setAlpha((int) (255 * breath * auraIn * enterAlpha));
         c.drawRect(l, top, l + w, top + h + 6 * dp, aura);
         auraLine.setAlpha((int) (255 * 0.55f * auraIn * enterAlpha));
@@ -523,23 +939,41 @@ final class PillView extends View implements Choreographer.FrameCallback {
         fill.setAlpha(alpha);
         stroke.setAlpha(alpha);
 
-        if (kind == K_TIMER || kind == K_CHARGE) {
+        if (kind == K_TIMER || kind == K_CHARGE || kind == K_EVENT) {
             // LiveSlot 22×22 thay cho nhân vật + ảnh bìa
             if (kind == K_TIMER) drawRing(c, x + 11 * dp, cy, alpha);
+            else if (kind == K_EVENT && eventEmoji != null) drawEmoji(c, x + 11 * dp, cy, alpha);
+            else if (kind == K_EVENT) drawBell(c, x + 11 * dp, cy, alpha);
             else drawBolt(c, x + 11 * dp, cy, alpha);
         } else {
+            Characters.setInk(theme.fg(), theme.playFg());
             Characters.draw(c, character, x, cy - 11 * dp, dp, cs, alpha);
+            Characters.setInk(Color.WHITE, Color.BLACK);
             x += ("none".equals(character.id) ? 0 : 30) * dp;
             if (kind == K_MEDIA) drawArt(c, x + 6 * dp, cy, alpha);
         }
 
         // phải: cách mép 15; chữ 13 SemiBold (dời từ giữa sang phải vì lỗ camera)
         float right = l + w - 15 * dp;
-        if (kind == K_MEDIA) {
-            right = drawBars(c, right, cy, alpha) - 9 * dp;
+        if (kind == K_MEDIA) right = drawBars(c, right, cy, alpha) - 10 * dp;
+        if (kind == K_IDLE || kind == K_MEDIA) {           // bỏ đồng hồ (thanh trạng thái đã có giờ)
+            // đèn báo riêng tư (Atoll PrivacyMonitor): chấm xanh = camera, chấm cam = micro đang được dùng
+            float px = right - 3.5f * dp;
+            if (camOn) {
+                fill.setColor(0xFF30D158);
+                fill.setAlpha(alpha);
+                c.drawCircle(px, cy, 3.5f * dp, fill);
+                px -= 11 * dp;
+            }
+            if (micOn) {
+                fill.setColor(0xFFFF9F0A);
+                fill.setAlpha(alpha);
+                c.drawCircle(px, cy, 3.5f * dp, fill);
+            }
+            return;
         }
-        String txt = (kind == K_IDLE || kind == K_MEDIA) ? clockFmt.format(new Date()) : label;
-        text.setColor(kind == K_CHARGE ? GREEN : Color.WHITE);
+        String txt = label;
+        text.setColor(kind == K_CHARGE ? GREEN : kind == K_EVENT && eventAlarm ? 0xFFFF453A : theme.fg());
         text.setAlpha(alpha);
         text.setTextAlign(Paint.Align.RIGHT);
         c.drawText(txt, right, cy - (text.descent() + text.ascent()) / 2f, text);
@@ -596,6 +1030,61 @@ final class PillView extends View implements Choreographer.FrameCallback {
         c.drawCircle(x, y + 0.6f * dp, 4.3f * dp, stroke);
         c.drawLine(x, y + 0.6f * dp, x, y - 2f * dp, stroke);
         c.drawLine(x - 1.5f * dp, y - 4.9f * dp, x + 1.5f * dp, y - 4.9f * dp, stroke);
+    }
+
+    private boolean camOn, micOn;
+
+    /** Đèn báo camera / micro đang được app khác dùng. */
+    void setPrivacy(boolean cam, boolean mic) {
+        if (cam == camOn && mic == micOn) return;
+        camOn = cam;
+        micOn = mic;
+        kick();
+    }
+
+    // ---- sự kiện nhà thông minh: biểu tượng theo loại, báo động = chữ đỏ + quầng đỏ nhấp nháy
+
+    private String eventEmoji;
+    private boolean eventAlarm;
+    private final Paint emojiPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    /** Gọi TRƯỚC setState(K_EVENT…). emoji null = chuông (nhắc nhở). */
+    void setEventStyle(String emoji, boolean alarm) {
+        eventEmoji = emoji;
+        eventAlarm = alarm;
+        if (alarm) {
+            glowT = 0f;
+            glowColor = 0xFFFF453A;
+        }
+        kick();
+    }
+
+    private void drawEmoji(Canvas c, float x, float y, int alpha) {
+        emojiPaint.setTextSize(16 * dp);
+        emojiPaint.setTextAlign(Paint.Align.CENTER);
+        emojiPaint.setAlpha(alpha);
+        float sc = eventAlarm ? 1f + 0.12f * (float) Math.abs(Math.sin(t * 6)) : 1f;   // báo động: nhịp đập
+        int s = c.save();
+        c.scale(sc, sc, x, y);
+        c.drawText(eventEmoji, x, y - (emojiPaint.descent() + emojiPaint.ascent()) / 2f, emojiPaint);
+        c.restoreToCount(s);
+    }
+
+    /** Chuông nhắc nhở lắc nhẹ trong 22 dp. */
+    private void drawBell(Canvas c, float x, float y, int alpha) {
+        int s = c.save();
+        c.rotate(14f * (float) Math.sin(t * 9) * (float) Math.max(0, Math.sin(t * 1.6)), x, y - 8 * dp);
+        bolt.reset();
+        float u = dp;
+        bolt.moveTo(x - 6.5f * u, y + 4 * u);
+        bolt.cubicTo(x - 5 * u, y + 2 * u, x - 6 * u, y - 7 * u, x, y - 7.5f * u);
+        bolt.cubicTo(x + 6 * u, y - 7 * u, x + 5 * u, y + 2 * u, x + 6.5f * u, y + 4 * u);
+        bolt.close();
+        fill.setColor(theme.accent);
+        fill.setAlpha(alpha);
+        c.drawPath(bolt, fill);
+        c.drawCircle(x, y + 6.3f * u, 1.8f * u, fill);
+        c.restoreToCount(s);
     }
 
     private final Path bolt = new Path();
