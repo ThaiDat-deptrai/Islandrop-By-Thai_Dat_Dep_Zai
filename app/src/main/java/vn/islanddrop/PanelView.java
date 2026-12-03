@@ -108,9 +108,9 @@ final class PanelView extends LinearLayout {
     }
 
     static final int P_MUSIC = 0, P_WEATHER = 1, P_TIMER = 2, P_NOTES = 3, P_CLIPS = 4, P_REMIND = 5,
-            P_APPS = 6, P_SYSTEM = 7;
+            P_APPS = 6, P_SYSTEM = 7, P_HOME = 8;
     private static final String[] TITLES = {"Nhạc", "Thời tiết", "Hẹn giờ", "Ghi chú", "Bộ nhớ tạm",
-            "Nhắc nhở", "Ứng dụng", "Hệ thống"};
+            "Nhắc nhở", "Ứng dụng", "Hệ thống", "Nhà"};
     private static final int N = TITLES.length;
     /** Trang mở lần trước (mở lại bảng vào đúng trang đó). */
     static int lastPage = P_APPS;
@@ -223,7 +223,11 @@ final class PanelView extends LinearLayout {
     static int[] visibleOrder(Context c) {
         java.util.Set<String> hid = hiddenPages(c);
         java.util.List<Integer> out = new java.util.ArrayList<>();
-        for (int p : fullOrder(c)) if (!hid.contains(String.valueOf(p))) out.add(p);
+        for (int p : fullOrder(c)) {
+            if (hid.contains(String.valueOf(p))) continue;
+            if (p == P_HOME && !HomeLink.control(c)) continue;   // trang Nhà chỉ hiện khi bật điều khiển nhà
+            out.add(p);
+        }
         if (out.isEmpty()) out.add(P_MUSIC);   // không cho ẩn hết
         int[] a = new int[out.size()];
         for (int i = 0; i < a.length; i++) a[i] = out.get(i);
@@ -421,6 +425,7 @@ final class PanelView extends LinearLayout {
             case P_CLIPS: content = buildClips(); break;
             case P_REMIND: content = buildReminders(); break;
             case P_APPS: content = buildApps(); break;
+            case P_HOME: content = buildHome(); break;
             default: content = buildSystem(); break;
         }
         MaxScroll sc = new MaxScroll(getContext(), maxBodyH);
@@ -1256,6 +1261,87 @@ final class PanelView extends LinearLayout {
         glp.width = 0;
         cell.setLayoutParams(glp);
         return cell;
+    }
+
+    // ================================================================ NHÀ (điều khiển đèn HomeGlass)
+
+    private View buildHome() {
+        Context c = getContext();
+        LinearLayout col = new LinearLayout(c);
+        col.setOrientation(VERTICAL);
+        HomeLink.devicesListener = () -> {                      // ESP báo trạng thái mới: vẽ lại
+            if (page == P_HOME && isAttachedToWindow()) rebuild();
+            else cache[P_HOME] = null;
+        };
+        if (HomeLink.status() != HomeLink.ST_ON) {
+            col.addView(note(HomeLink.statusText()));
+            return col;
+        }
+        java.util.List<HomeLink.Device> list = HomeLink.devices();
+        if (list.isEmpty()) {
+            col.addView(note("Đang chờ danh sách thiết bị từ nhà…"));
+            return col;
+        }
+        String room = null;
+        GridLayout g = null;
+        for (HomeLink.Device d : list) {
+            if (!d.room.equals(room)) {
+                room = d.room;
+                TextView h = GlassUi.text(c, room, 12, 0xFF98989F, true);
+                h.setPadding(px(4), px(8), 0, px(2));
+                col.addView(h);
+                g = new GridLayout(c);
+                g.setColumnCount(3);
+                col.addView(g, new LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            g.addView(deviceTile(d));
+        }
+        return col;
+    }
+
+    /** Ô thiết bị: vàng = đang bật, kính = tắt, mờ + "…" = chờ ESP xác nhận, đỏ nhạt = không phản hồi. */
+    private View deviceTile(HomeLink.Device d) {
+        Context c = getContext();
+        boolean pending = d.pendingUntil > android.os.SystemClock.elapsedRealtime();
+        boolean on = Boolean.TRUE.equals(d.on);
+        LinearLayout t = new LinearLayout(c);
+        t.setOrientation(VERTICAL);
+        t.setPadding(px(10), px(10), px(8), px(10));
+        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                on ? new int[]{0xFFFFD60A, 0xFFFF9F0A} : d.noReply ? new int[]{0x55FF453A, 0x33FF453A} : new int[]{0x1EFFFFFF, 0x0CFFFFFF});
+        bg.setCornerRadius(16 * dp);
+        bg.setStroke(Math.max(1, (int) dp), on ? 0x00000000 : 0x22FFFFFF);
+        t.setBackground(bg);
+        t.setAlpha(pending ? 0.6f : 1f);
+        t.addView(GlassUi.text(c, on ? "💡" : "○", 18, on ? 0xFF3A2A00 : Color.WHITE, false));
+        TextView n = GlassUi.text(c, d.name, 12.5f, on ? 0xFF2A1E00 : Color.WHITE, true);
+        n.setMaxLines(2);
+        n.setEllipsize(TextUtils.TruncateAt.END);
+        t.addView(n);
+        String st = pending ? "…" : d.noReply ? "Không phản hồi" : d.on == null ? "Chưa rõ" : on ? "Đang bật" : "Đang tắt";
+        t.addView(GlassUi.text(c, st, 10.5f, on ? 0xFF5A4300 : 0xFF98989F, false));
+        t.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK);
+            v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(70)
+                    .withEndAction(() -> v.animate().scaleX(1f).scaleY(1f).setDuration(200)
+                            .setInterpolator(new OvershootInterpolator(2f)).start()).start();
+            if (!HomeLink.toggle(d.key, !on)) {
+                d.noReply = true;
+                rebuild();
+            }
+        });
+        GridLayout.LayoutParams lp = new GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED),
+                GridLayout.spec(GridLayout.UNDEFINED, 1f));
+        lp.width = 0;
+        lp.setMargins(px(3), px(3), px(3), px(3));
+        t.setLayoutParams(lp);
+        return t;
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        if (HomeLink.devicesListener != null) HomeLink.devicesListener = null;
+        super.onDetachedFromWindow();
     }
 
     // ================================================================ HỆ THỐNG

@@ -2,6 +2,18 @@
 
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/).
 
+## [1.8] – 2026-12-03
+
+Tính năng thông minh — mỗi cái có công tắc riêng trong *Dynamic → Thông báo trên đảo*, không dùng thì tắt là không hiện.
+
+### Thêm
+- **⏰ Báo thức sắp reo** (mặc định bật): giờ báo thức trong 12 giờ tới hiện nhỏ ở góc phải lúc đảo rảnh.
+- **↓ Tốc độ mạng**: hiện tốc độ tải ở góc phải khi đang tải nặng (> 300 KB/s); chỉ đo khi màn hình sáng.
+- **📞 Cuộc gọi**: đổ chuông → "Cuộc gọi đến"; đang gọi → đếm giờ; chạm đảo để về màn hình cuộc gọi. Cần quyền trạng thái điện thoại (không đọc số).
+- **📅 Lịch hẹn**: nhắc cuộc hẹn còn 15 phút, 5 phút và lúc bắt đầu. Cần quyền đọc lịch.
+- **🧭 Dẫn đường Google Maps**: mũi tên rẽ + khoảng cách + đường trên đảo, chạm để mở Maps. Chỉ đọc thông báo của Google Maps.
+- **⌂ Điều khiển đèn trong bảng đảo** (trang "Nhà"): đèn chia theo phòng, chạm để bật / tắt; đổi màu khi ESP xác nhận, quá 4 s báo "Không phản hồi". Cần tài khoản MQTT điều khiển riêng (tài khoản "island" vẫn chỉ đọc).
+
 ## [1.7] – 2026-12-03
 
 ### Sửa

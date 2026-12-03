@@ -61,6 +61,56 @@ public class MediaListener extends NotificationListenerService {
         }
     }
 
+    // ---------------------------------------------------------------- dẫn đường Google Maps (tuỳ chọn, mặc định tắt)
+
+    static final String MAPS = "com.google.android.apps.maps";
+    private String navKey;
+
+    /**
+     * CHỈ thông báo dẫn đường của Google Maps, và chỉ khi người dùng bật "Dẫn đường Google Maps".
+     * Thông báo của mọi app khác bị bỏ qua ngay khi so tên gói — không đọc, không lưu.
+     */
+    @Override
+    public void onNotificationPosted(android.service.notification.StatusBarNotification sbn) {
+        if (!MAPS.equals(sbn.getPackageName()) || !SysEvents.on(this, "ev_maps")) return;
+        android.app.Notification n = sbn.getNotification();
+        boolean nav = android.app.Notification.CATEGORY_NAVIGATION.equals(n.category)
+                || (n.flags & android.app.Notification.FLAG_ONGOING_EVENT) != 0;
+        if (!nav) return;
+        CharSequence title = n.extras.getCharSequence(android.app.Notification.EXTRA_TITLE);
+        CharSequence text = n.extras.getCharSequence(android.app.Notification.EXTRA_TEXT);
+        String label = (title == null ? "" : title.toString().trim());
+        if (text != null && text.length() > 0) label = label.isEmpty() ? text.toString() : label + " · " + text;
+        if (label.isEmpty()) return;
+        Bitmap icon = null;
+        try {
+            android.graphics.drawable.Icon ic = n.getLargeIcon();
+            if (ic != null) {
+                android.graphics.drawable.Drawable d = ic.loadDrawable(this);
+                if (d != null) {
+                    int s = (int) (22 * getResources().getDisplayMetrics().density);
+                    icon = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+                    android.graphics.Canvas cv = new android.graphics.Canvas(icon);
+                    d.setBounds(0, 0, s, s);
+                    d.draw(cv);
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // không có mũi tên: dùng biểu tượng la bàn
+        }
+        navKey = sbn.getKey();
+        DropService svc = DropService.instance;
+        if (svc != null) svc.onNavigation(label, icon);
+    }
+
+    @Override
+    public void onNotificationRemoved(android.service.notification.StatusBarNotification sbn) {
+        if (navKey == null || !navKey.equals(sbn.getKey())) return;
+        navKey = null;
+        DropService svc = DropService.instance;
+        if (svc != null) svc.onNavigation(null, null);
+    }
+
     @Override
     public void onListenerDisconnected() {
         try {

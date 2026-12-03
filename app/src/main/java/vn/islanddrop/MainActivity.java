@@ -388,10 +388,22 @@ public class MainActivity extends Activity {
                 {"ev_privacy", "Đèn báo camera / micro", "Chấm xanh khi có app dùng camera, chấm cam khi dùng micro"},
                 {"ev_headset", "Tai nghe kết nối", "🎧 Hiện tên tai nghe có dây / Bluetooth vừa kết nối"},
                 {"ev_ringer", "Chế độ chuông", "🔕 Im lặng · 📳 Rung · 🔔 Đổ chuông"},
-                {"ev_battery", "Pin yếu, sạc đầy", "🪫 Pin còn 20% / 10% · 🔋 Đã sạc đầy"}};
+                {"ev_battery", "Pin yếu, sạc đầy", "🪫 Pin còn 20% / 10% · 🔋 Đã sạc đầy"},
+                {"ev_alarm", "Báo thức sắp reo", "⏰ Hiện giờ báo thức trong 12 giờ tới ở góc phải lúc đảo rảnh"},
+                {"ev_net", "Tốc độ mạng", "↓ Hiện tốc độ tải khi đang tải nặng (trên 300 KB/s)"},
+                {"ev_call", "Cuộc gọi", "📞 Đổ chuông / đếm giờ cuộc gọi, chạm để về màn hình gọi (cần quyền điện thoại; không đọc số)"},
+                {"ev_calendar", "Lịch hẹn", "📅 Báo cuộc hẹn còn 15 phút, 5 phút, lúc bắt đầu (cần quyền đọc lịch)"},
+                {"ev_maps", "Dẫn đường Google Maps", "🧭 Mũi tên rẽ + khoảng cách; CHỈ đọc thông báo của Google Maps"}};
         for (String[] ev : evs) {
             c8.addView(GlassUi.row(this, ev[1], ev[2], new GlassUi.Toggle(this, SysEvents.on(this, ev[0]), on -> {
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(ev[0], on).apply();
+                // bật tính năng cần quyền: hỏi quyền ngay (từ chối thì tính năng không chạy, công tắc vẫn giữ)
+                if (on && ev[0].equals("ev_call") && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.READ_PHONE_STATE}, 3);
+                } else if (on && ev[0].equals("ev_calendar") && checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.READ_CALENDAR}, 4);
+                }
+                if (DropService.instance != null) DropService.instance.applyFeatures();
             })));
         }
         addCard(c8);
@@ -437,7 +449,7 @@ public class MainActivity extends Activity {
 
     // ---- bảng đảo: kéo ≡ để đổi thứ tự trang, công tắc để ẩn / hiện
 
-    private static final String[] PAGE_ICONS = {"♪", "☀", "⏱", "✎", "⧉", "⏰", "▦", "⚙"};
+    private static final String[] PAGE_ICONS = {"♪", "☀", "⏱", "✎", "⧉", "⏰", "▦", "⚙", "⌂"};
 
     private View pageOrderCard() {
         LinearLayout card = GlassUi.card(this);
@@ -895,6 +907,26 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rlp.topMargin = px(8);
         c.addView(row, rlp);
+
+        // điều khiển đèn (tuỳ chọn): tài khoản RIÊNG có quyền gửi lệnh, khác tài khoản chỉ đọc "island"
+        GlassUi.Toggle ctl = new GlassUi.Toggle(this, getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("hg_ctl", false), v -> { });
+        c.addView(GlassUi.row(this, "Điều khiển đèn trong bảng đảo",
+                "Thêm trang \"Nhà\" để bật / tắt đèn. Cần tài khoản MQTT có quyền gửi hg/dev/+/set", ctl));
+        android.widget.EditText cuser = field("Tài khoản điều khiển", HomeLink.controlUser(this), false);
+        android.widget.EditText cpass = field(HomeLink.hasControlPassword(this) ? "Mật khẩu điều khiển (đã lưu — để trống nếu giữ)" : "Mật khẩu điều khiển", "", true);
+        c.addView(cuser);
+        c.addView(cpass);
+        TextView saveCtl = GlassUi.pillButton(this, "Lưu điều khiển", 0x33FFFFFF, () -> {
+            String pw = cpass.getText().toString();
+            HomeLink.saveControl(this, ctl.isOn(), cuser.getText().toString(), pw.isEmpty() ? null : pw);
+            cpass.setText("");
+            cpass.setHint(HomeLink.hasControlPassword(this) ? "Mật khẩu điều khiển (đã lưu — để trống nếu giữ)" : "Mật khẩu điều khiển");
+            if (DropService.instance != null) DropService.instance.applyHomeLink();
+        });
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        slp.topMargin = px(8);
+        slp.gravity = Gravity.END;
+        c.addView(saveCtl, slp);
         return c;
     }
 
@@ -952,6 +984,7 @@ public class MainActivity extends Activity {
 
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (DropService.instance != null) DropService.instance.applyFeatures();   // vừa cấp quyền cuộc gọi / lịch
         if (section == 1) showSection(1, false);
     }
 }

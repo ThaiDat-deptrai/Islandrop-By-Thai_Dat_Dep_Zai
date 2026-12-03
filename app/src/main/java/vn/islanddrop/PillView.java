@@ -942,6 +942,11 @@ final class PillView extends View implements Choreographer.FrameCallback {
         if (kind == K_TIMER || kind == K_CHARGE || kind == K_EVENT) {
             // LiveSlot 22×22 thay cho nhân vật + ảnh bìa
             if (kind == K_TIMER) drawRing(c, x + 11 * dp, cy, alpha);
+            else if (kind == K_EVENT && eventIcon != null && !eventIcon.isRecycled()) {
+                iconDst.set(x, cy - 11 * dp, x + 22 * dp, cy + 11 * dp);
+                iconPaint.setAlpha(alpha);
+                c.drawBitmap(eventIcon, null, iconDst, iconPaint);
+            }
             else if (kind == K_EVENT && eventEmoji != null) drawEmoji(c, x + 11 * dp, cy, alpha);
             else if (kind == K_EVENT) drawBell(c, x + 11 * dp, cy, alpha);
             else drawBolt(c, x + 11 * dp, cy, alpha);
@@ -969,6 +974,14 @@ final class PillView extends View implements Choreographer.FrameCallback {
                 fill.setColor(0xFFFF9F0A);
                 fill.setAlpha(alpha);
                 c.drawCircle(px, cy, 3.5f * dp, fill);
+                px -= 11 * dp;
+            }
+            // thông tin nhỏ lúc rảnh: tốc độ mạng / báo thức sắp reo (chỉ khi đảo rảnh, không đè nhạc)
+            if (kind == K_IDLE && !idleInfo.isEmpty()) {
+                small.setColor(theme.fg2());
+                small.setAlpha(alpha);
+                small.setTextAlign(Paint.Align.RIGHT);
+                c.drawText(idleInfo, (camOn || micOn) ? px + 3.5f * dp : right, cy - (small.descent() + small.ascent()) / 2f, small);
             }
             return;
         }
@@ -1033,6 +1046,21 @@ final class PillView extends View implements Choreographer.FrameCallback {
     }
 
     private boolean camOn, micOn;
+    private String idleInfo = "";
+    private final Paint small = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    /** Chữ nhỏ bên phải lúc đảo rảnh (vd "⏰ 06:30", "↓ 2.4 MB/s"); "" = không hiện. */
+    void setIdleInfo(String s) {
+        if (s == null) s = "";
+        if (s.equals(idleInfo)) return;
+        idleInfo = s;
+        if (small.getTextSize() < 2) {
+            small.setTextSize(11.5f * getResources().getDisplayMetrics().scaledDensity);
+            small.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL));
+            small.setFontFeatureSettings("tnum");
+        }
+        kick();
+    }
 
     /** Đèn báo camera / micro đang được app khác dùng. */
     void setPrivacy(boolean cam, boolean mic) {
@@ -1048,9 +1076,14 @@ final class PillView extends View implements Choreographer.FrameCallback {
     private boolean eventAlarm;
     private final Paint emojiPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
-    /** Gọi TRƯỚC setState(K_EVENT…). emoji null = chuông (nhắc nhở). */
-    void setEventStyle(String emoji, boolean alarm) {
+    private Bitmap eventIcon;
+    private final RectF iconDst = new RectF();
+    private final Paint iconPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+
+    /** Gọi TRƯỚC setState(K_EVENT…). icon (vd mũi tên rẽ của Maps) > emoji > chuông (nhắc nhở). */
+    void setEventStyle(String emoji, Bitmap icon, boolean alarm) {
         eventEmoji = emoji;
+        eventIcon = icon;
         eventAlarm = alarm;
         if (alarm) {
             glowT = 0f;

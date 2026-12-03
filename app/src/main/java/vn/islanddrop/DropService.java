@@ -71,6 +71,8 @@ public class DropService extends Service implements IslandView.Host {
         GitSync.start(this);
         sysEvents = new SysEvents(this, sysSink);
         sysEvents.start();
+        applyCallWatch();
+        applyCalendar();
         // Nếu HiOS từng giết app, Trợ năng bị đánh dấu "Crashed" và không tự nối lại.
         new Handler(Looper.getMainLooper()).postDelayed(this::checkAccessibility, 6000);
         resumeIfPauseOver();
@@ -158,6 +160,7 @@ public class DropService extends Service implements IslandView.Host {
         if (instance == this) instance = null;
         if (homeLink != null) homeLink.stop();
         if (sysEvents != null) sysEvents.stop();
+        if (phoneWatch != null) phoneWatch.stop();
         GitSync.stop();
         removeFly();
         removePill();
@@ -440,12 +443,22 @@ public class DropService extends Service implements IslandView.Host {
             if (warn || !mediaPlaying) startHome(homeQueue.removeFirst());
         }
         String emoji = null;
+        Bitmap icon = null;
         boolean alarm = false;
         if (homeLevel == 2 && now < homeUntil) {          // BÁO ĐỘNG: đè lên tất cả, tới khi chạm tắt
             kind = PillView.K_EVENT;
             label = homeLabel;
             emoji = homeEmoji;
             alarm = true;
+        } else if (callState == 1) {                      // cuộc gọi đến
+            kind = PillView.K_EVENT;
+            label = "Cuộc gọi đến";
+            emoji = "📞";
+        } else if (callState == 2) {                      // đang gọi: đếm giờ
+            long e = now - callSince;
+            kind = PillView.K_TIMER;
+            label = "📞 " + PanelView.fmt(e - 999);
+            prog = (e % 60_000) / 60_000f;
         } else if (now < chargeUntil) {
             kind = PillView.K_CHARGE;
             label = batteryPercent() + "%";
@@ -461,6 +474,11 @@ public class DropService extends Service implements IslandView.Host {
             kind = PillView.K_EVENT;
             label = homeLabel;
             emoji = homeEmoji;
+        } else if (navLabel != null) {                    // dẫn đường Google Maps: mũi tên rẽ + khoảng cách
+            kind = PillView.K_EVENT;
+            label = navLabel;
+            icon = navIcon;
+            emoji = navIcon == null ? "🧭" : null;
         } else if (timerEnd > 0) {
             kind = PillView.K_TIMER;
             label = (pomoPhase == 0 ? "🍅 " : pomoPhase > 0 ? "☕ " : "") + PanelView.fmt(timerEnd - now);
@@ -478,7 +496,7 @@ public class DropService extends Service implements IslandView.Host {
             kind = PillView.K_IDLE;
         }
         String track = m != null ? m.pkg + "|" + m.title : null;
-        if (kind == PillView.K_EVENT) pill.setEventStyle(emoji, alarm);
+        if (kind == PillView.K_EVENT) pill.setEventStyle(emoji, icon, alarm);
         pill.setState(kind, art, playing, label, prog, track);
     }
 
@@ -508,7 +526,79 @@ public class DropService extends Service implements IslandView.Host {
             privMic = mic;
             if (pill != null) pill.setPrivacy(camera, mic);
         }
+
+        @Override
+        public void onIdleInfo(String text) {
+            idleInfo = text;
+            if (pill != null) pill.setIdleInfo(text);
+        }
     };
+
+    private String idleInfo = "";
+
+    // ---- cuộc gọi, lịch hẹn (PhoneWatch), dẫn đường (MediaListener đọc riêng thông báo Google Maps)
+
+    private PhoneWatch phoneWatch;
+    private int callState;
+    private long callSince;
+    private String navLabel;
+    private Bitmap navIcon;
+
+    private final PhoneWatch.Sink phoneSink = new PhoneWatch.Sink() {
+        @Override
+        public void onCallState(int state) {
+            if (state == 2 && callState != 2) callSince = SystemClock.elapsedRealtime();
+            callState = state;
+            main.removeCallbacks(callTick);
+            if (state == 2) main.post(callTick);
+            updatePill();
+        }
+
+        @Override
+        public void onCalendar(String label) {
+            sysSink.onSysEvent("📅", label, 8000);
+        }
+    };
+
+    private final Runnable callTick = new Runnable() {
+        @Override
+        public void run() {
+            if (callState != 2) return;
+            updatePill();
+            main.postDelayed(this, 1000);
+        }
+    };
+
+    void applyCallWatch() {
+        if (phoneWatch == null) phoneWatch = new PhoneWatch(this, phoneSink);
+        phoneWatch.applyCalls();
+    }
+
+    void applyCalendar() {
+        if (phoneWatch == null) phoneWatch = new PhoneWatch(this, phoneSink);
+        phoneWatch.applyCalendar();
+    }
+
+    /** MediaListener: thông báo dẫn đường của Google Maps (null = hết dẫn đường). */
+    void onNavigation(String label, Bitmap icon) {
+        main.post(() -> {
+            navLabel = label;
+            navIcon = icon;
+            updatePill();
+        });
+    }
+
+    /** Công tắc tính năng trong app vừa đổi: áp dụng ngay (không cần khởi động lại). */
+    void applyFeatures() {
+        if (sysEvents != null) sysEvents.poke();
+        if (!SysEvents.on(this, "ev_maps")) {   // tắt dẫn đường: bỏ ngay mũi tên đang hiện
+            navLabel = null;
+            navIcon = null;
+        }
+        applyCallWatch();
+        applyCalendar();
+        updatePill();
+    }
 
     // ---- thông báo nhà thông minh (HomeLink, MQTT hg/notify)
 
@@ -618,6 +708,21 @@ public class DropService extends Service implements IslandView.Host {
             if (homeLevel >= 0 && SystemClock.elapsedRealtime() < homeUntil) {   // chạm = tắt thông báo nhà / báo động
                 dismissHome();
                 return;
+            }
+            if (callState != 0) {                          // đang gọi / đổ chuông: chạm = về màn hình cuộc gọi
+                try {
+                    getSystemService(android.telecom.TelecomManager.class).showInCallScreen(false);
+                    return;
+                } catch (SecurityException ignored) {
+                    // không có quyền: mở bảng như thường
+                }
+            }
+            if (navLabel != null && panel == null) {       // đang dẫn đường: chạm = mở Google Maps
+                Intent i = getPackageManager().getLaunchIntentForPackage(MediaListener.MAPS);
+                if (i != null) {
+                    startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                    return;
+                }
             }
             if (panel != null) closePanel();
             else openPanel();
@@ -1199,6 +1304,7 @@ public class DropService extends Service implements IslandView.Host {
             registerPower();
             updatePill();
             v.setPrivacy(privCam, privMic);
+            v.setIdleInfo(idleInfo);
             L.i(this, "Đảo luôn hiện: bật (" + (a11y != null ? "lớp phủ Trợ năng" : "lớp phủ thường") + ")");
         } catch (RuntimeException ex) {
             L.i(this, "Không hiện được đảo luôn hiện: " + ex);

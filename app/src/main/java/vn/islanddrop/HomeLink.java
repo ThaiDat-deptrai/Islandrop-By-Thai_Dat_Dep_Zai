@@ -88,6 +88,149 @@ final class HomeLink {
         return !p(c).getString("hg_pass", "").isEmpty();
     }
 
+    // ---- điều khiển thiết bị (tuỳ chọn): tài khoản RIÊNG có quyền gửi hg/dev/+/set
+
+    static boolean control(Context c) {
+        return p(c).getBoolean("hg_ctl", false) && !p(c).getString("hg_cpass", "").isEmpty()
+                && !p(c).getString("hg_cuser", "").isEmpty();
+    }
+
+    static String controlUser(Context c) {
+        return p(c).getString("hg_cuser", "");
+    }
+
+    static boolean hasControlPassword(Context c) {
+        return !p(c).getString("hg_cpass", "").isEmpty();
+    }
+
+    static void saveControl(Context c, boolean on, String user, String pass) {
+        SharedPreferences.Editor e = p(c).edit().putBoolean("hg_ctl", on).putString("hg_cuser", user.trim());
+        if (pass != null) e.putString("hg_cpass", pass);
+        e.apply();
+    }
+
+    /** Một thiết bị trong nhà (từ bảng kênh hg/node/N/config + trạng thái hg/dev/KEY/state). */
+    static final class Device {
+        final String key, name, room;
+        volatile Boolean on;            // null = chưa biết
+        volatile long pendingUntil;     // vừa gửi lệnh, đang chờ ESP xác nhận (4 s)
+        volatile boolean noReply;
+
+        Device(String key, String name) {
+            this.key = key;
+            this.name = name;
+            String r = key.contains("/") ? key.substring(0, key.indexOf('/')) : "";
+            r = r.replaceFirst("^t\\d+-", "").replace('-', ' ').trim();
+            this.room = r.isEmpty() ? "Nhà" : Character.toUpperCase(r.charAt(0)) + r.substring(1);
+        }
+    }
+
+    private static final java.util.Map<String, Device> DEVICES = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<String, java.util.List<String>> NODE_KEYS = new java.util.concurrent.ConcurrentHashMap<>();
+    /** Bảng đảo đăng ký để vẽ lại khi danh sách / trạng thái đổi (luồng chính). */
+    static volatile Runnable devicesListener;
+    private static volatile HomeLink active;
+
+    static java.util.List<Device> devices() {
+        java.util.List<Device> l = new java.util.ArrayList<>(DEVICES.values());
+        l.sort((a, b) -> a.room.equals(b.room) ? a.name.compareToIgnoreCase(b.name) : a.room.compareToIgnoreCase(b.room));
+        return l;
+    }
+
+    /** Gửi lệnh bật / tắt (chỉ khi đang kết nối bằng tài khoản điều khiển). @return false nếu không gửi được. */
+    static boolean toggle(String key, boolean on) {
+        HomeLink h = active;
+        Device d = DEVICES.get(key);
+        if (h == null || d == null || !h.controlSession || status != ST_ON) return false;
+        d.pendingUntil = android.os.SystemClock.elapsedRealtime() + 4000;
+        d.noReply = false;
+        h.publish("hg/dev/" + key + "/set", "{\"v\":1,\"on\":" + on + "}");
+        h.main.postDelayed(() -> {                                  // quá 4 s không có state: "không phản hồi"
+            if (d.pendingUntil != 0 && android.os.SystemClock.elapsedRealtime() >= d.pendingUntil) {
+                d.pendingUntil = 0;
+                d.noReply = true;
+                notifyDevices();
+            }
+        }, 4100);
+        notifyDevices();
+        return true;
+    }
+
+    private static void notifyDevices() {
+        Runnable r = devicesListener;
+        if (r != null) new Handler(Looper.getMainLooper()).post(r);
+    }
+
+    private volatile boolean controlSession;
+    private volatile OutputStream out;
+    private int packetId = 10;
+    private final java.util.concurrent.ExecutorService sender = java.util.concurrent.Executors.newSingleThreadExecutor();
+
+    /** Gửi PUBLISH QoS 1 ở luồng riêng (không làm mạng trên luồng chính), ghi có khoá với luồng đọc. */
+    private void publish(String topic, String payload) {
+        sender.execute(() -> {
+            OutputStream o = out;
+            if (o == null) return;
+            try {
+                ByteArrayOutputStream b = new ByteArrayOutputStream();
+                str(b, topic);
+                int id = (packetId = packetId % 60000 + 1);
+                b.write(id >> 8);
+                b.write(id & 255);
+                byte[] pl = payload.getBytes(StandardCharsets.UTF_8);
+                b.write(pl, 0, pl.length);
+                synchronized (writeLock) {
+                    send(o, 0x32, b.toByteArray());
+                }
+            } catch (IOException e) {
+                L.d("Điều khiển nhà: gửi lệnh lỗi");
+            }
+        });
+    }
+
+    private final Object writeLock = new Object();
+
+    private static boolean parseOn(String s) {
+        s = s.trim();
+        if (s.startsWith("{")) {
+            try {
+                Object v = new JSONObject(s).opt("on");
+                if (v instanceof Boolean) return (Boolean) v;
+                s = String.valueOf(v);
+            } catch (Exception e) {
+                return false;
+            }
+        }
+        return s.equals("1") || s.equalsIgnoreCase("on") || s.equalsIgnoreCase("true");
+    }
+
+    /** Bảng kênh hg/node/N/config: lấy key + tên hiển thị (n) của thiết bị bật / tắt được (không lấy cầu thang). */
+    private static void onConfig(String node, String json) {
+        java.util.List<String> old = NODE_KEYS.remove(node);
+        if (old != null) for (String k : old) DEVICES.remove(k);
+        if (json.trim().isEmpty()) return;                          // ESP bị xoá khỏi nhà
+        try {
+            org.json.JSONArray a = new JSONObject(json).optJSONArray("devices");
+            if (a == null) return;
+            java.util.List<String> keys = new java.util.ArrayList<>();
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject d = a.getJSONObject(i);
+                String k = d.optString("k", "");
+                if (k.isEmpty() || "stairs".equals(d.optString("a"))) continue;
+                String n = d.optString("n", "");
+                if (n.isEmpty()) n = k.contains("/") ? k.substring(k.indexOf('/') + 1).replace('-', ' ') : k;
+                Device dev = new Device(k, n);
+                Device prev = DEVICES.get(k);
+                if (prev != null) dev.on = prev.on;
+                DEVICES.put(k, dev);
+                keys.add(k);
+            }
+            NODE_KEYS.put(node, keys);
+        } catch (Exception ignored) {
+            // bảng lỗi: bỏ qua
+        }
+    }
+
     static void save(Context c, boolean on, String host, String user, String pass) {
         String h = host.trim().replaceFirst("^(mqtts?|ssl|tls)://", "").replaceFirst(":\\d+$", "");
         SharedPreferences.Editor e = p(c).edit().putBoolean("hg_on", on).putString("hg_host", h)
@@ -133,7 +276,7 @@ final class HomeLink {
             status = ST_OFF;
             return;
         }
-        if (!hasPassword(ctx) || host(ctx).isEmpty()) {
+        if ((!hasPassword(ctx) && !control(ctx)) || host(ctx).isEmpty()) {
             status = ST_NO_PASS;
             return;
         }
@@ -227,6 +370,7 @@ final class HomeLink {
         s.setSoTimeout(30_000);
         InputStream in = s.getInputStream();
         OutputStream out = s.getOutputStream();
+        boolean ctl = control(ctx);                                 // có tài khoản điều khiển: dùng nó thay "island"
 
         // CONNECT: MQTT 3.1.1, clean session, tài khoản + mật khẩu, keepalive 240 s
         ByteArrayOutputStream b = new ByteArrayOutputStream();
@@ -236,8 +380,8 @@ final class HomeLink {
         b.write(KEEPALIVE >> 8);
         b.write(KEEPALIVE & 255);
         str(b, clientId(ctx));
-        str(b, user(ctx));
-        str(b, p(ctx).getString("hg_pass", ""));
+        str(b, ctl ? controlUser(ctx) : user(ctx));
+        str(b, p(ctx).getString(ctl ? "hg_cpass" : "hg_pass", ""));
         send(out, 0x10, b.toByteArray());
 
         int[] h = readHeader(in);
@@ -247,17 +391,26 @@ final class HomeLink {
         if (rc == 4 || rc == 5) throw new BadAuth();
         if (rc != 0) throw new IOException("CONNACK " + rc);
 
-        // SUBSCRIBE hg/notify QoS 1
+        // SUBSCRIBE hg/notify (+ khi điều khiển: bảng kênh để biết tên thiết bị, trạng thái đèn) — QoS 1
         b.reset();
         b.write(0);
         b.write(1);
         str(b, TOPIC);
         b.write(1);
+        if (ctl) {
+            str(b, "hg/node/+/config");
+            b.write(1);
+            str(b, "hg/dev/+/+/state");
+            b.write(1);
+        }
         send(out, 0x82, b.toByteArray());
 
+        this.out = out;
+        controlSession = ctl;
+        active = this;
         status = ST_ON;
         statusDetail = "";
-        L.i(ctx, "Thông báo nhà: đã kết nối");
+        L.i(ctx, "Thông báo nhà: đã kết nối" + (ctl ? " (có điều khiển)" : ""));
         long lastSent = SystemClock.elapsedRealtime();
         long pingSent = 0;
         while (alive(g)) {
@@ -268,7 +421,9 @@ final class HomeLink {
                 long now = SystemClock.elapsedRealtime();
                 if (pingSent > 0 && now - pingSent > 30_000) throw new IOException("không có PINGRESP");
                 if (now - lastSent > KEEPALIVE * 900L) {          // ~90% keepalive: gửi PINGREQ
-                    send(out, 0xC0, new byte[0]);
+                    synchronized (writeLock) {
+                        send(out, 0xC0, new byte[0]);
+                    }
                     lastSent = now;
                     pingSent = now;
                 }
@@ -281,15 +436,32 @@ final class HomeLink {
             } else if (type == 3) {                                 // PUBLISH
                 int qos = (hd[0] >> 1) & 3;
                 int tl = ((body[0] & 255) << 8) | (body[1] & 255);
+                String topic = new String(body, 2, tl, StandardCharsets.UTF_8);
                 int i = 2 + tl;
                 if (qos > 0) {
-                    send(out, 0x40, new byte[]{body[i], body[i + 1]});   // PUBACK
+                    synchronized (writeLock) {
+                        send(out, 0x40, new byte[]{body[i], body[i + 1]});   // PUBACK
+                    }
                     lastSent = SystemClock.elapsedRealtime();
                     i += 2;
                 }
-                handle(new String(body, i, body.length - i, StandardCharsets.UTF_8));
+                String payload = new String(body, i, body.length - i, StandardCharsets.UTF_8);
+                if (TOPIC.equals(topic)) {
+                    handle(payload);
+                } else if (topic.startsWith("hg/node/") && topic.endsWith("/config")) {
+                    onConfig(topic.substring(8, topic.length() - 7), payload);
+                    notifyDevices();
+                } else if (topic.startsWith("hg/dev/") && topic.endsWith("/state")) {
+                    Device d = DEVICES.get(topic.substring(7, topic.length() - 6));
+                    if (d != null && !payload.trim().isEmpty()) {
+                        d.on = parseOn(payload);
+                        d.pendingUntil = 0;
+                        d.noReply = false;
+                        notifyDevices();
+                    }
+                }
             }
-            // SUBACK (9) và loại khác: bỏ qua
+            // SUBACK (9), PUBACK (4) và loại khác: bỏ qua
         }
     }
 
@@ -346,6 +518,8 @@ final class HomeLink {
     }
 
     private void closeSocket() {
+        out = null;
+        if (active == this) active = null;
         Socket s = socket;
         socket = null;
         if (s != null) {

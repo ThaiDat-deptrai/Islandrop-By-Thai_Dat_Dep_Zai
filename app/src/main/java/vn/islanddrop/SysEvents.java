@@ -34,6 +34,9 @@ final class SysEvents {
         void onSysEvent(String emoji, String label, long ms);
 
         void onPrivacy(boolean camera, boolean mic);
+
+        /** Chữ nhỏ góc phải lúc đảo rảnh: tốc độ mạng hoặc báo thức sắp reo ("" = không). */
+        void onIdleInfo(String text);
     }
 
     private final Context ctx;
@@ -57,8 +60,10 @@ final class SysEvents {
         return c.getSharedPreferences(MainActivity.PREFS, Context.MODE_PRIVATE);
     }
 
+    /** Mặc định: 4 mục cũ bật; mục mới (tốc độ mạng, cuộc gọi, lịch, dẫn đường) tắt — người dùng tự bật. */
     static boolean on(Context c, String key) {
-        return p(c).getBoolean(key, true);
+        boolean def = !(key.equals("ev_net") || key.equals("ev_call") || key.equals("ev_calendar") || key.equals("ev_maps"));
+        return p(c).getBoolean(key, def);
     }
 
     void start() {
@@ -71,10 +76,13 @@ final class SysEvents {
                 String a = i.getAction();
                 if (AudioManager.RINGER_MODE_CHANGED_ACTION.equals(a)) onRinger(i.getIntExtra(AudioManager.EXTRA_RINGER_MODE, -1));
                 else if (Intent.ACTION_BATTERY_CHANGED.equals(a)) onBattery(i);
+                else refreshIdleInfo();                       // đổi báo thức / bật màn hình
             }
         };
         IntentFilter f = new IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION);
         f.addAction(Intent.ACTION_BATTERY_CHANGED);
+        f.addAction(android.app.AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED);
+        f.addAction(Intent.ACTION_SCREEN_ON);
         if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(receiver, f, Context.RECEIVER_NOT_EXPORTED);
         else ctx.registerReceiver(receiver, f);
 
@@ -125,9 +133,63 @@ final class SysEvents {
         ctx.getSystemService(CameraManager.class).registerAvailabilityCallback(camCb, main);
         main.postDelayed(() -> ready = true, 1500);
         privacy();
+        main.post(netTick);
+    }
+
+    // ---------------------------------------------------------------- báo thức sắp reo + tốc độ mạng
+
+    private long lastRx = -1, lastRxAt;
+    private String netText = "";
+
+    /** Mỗi giây khi màn hình sáng (tắt màn hình: thưa lại 10 s), chỉ khi bật mục "Tốc độ mạng". */
+    private final Runnable netTick = new Runnable() {
+        @Override
+        public void run() {
+            boolean screen = ctx.getSystemService(android.os.PowerManager.class).isInteractive();
+            if (on(ctx, "ev_net") && screen) {
+                long rx = android.net.TrafficStats.getTotalRxBytes(), now = android.os.SystemClock.elapsedRealtime();
+                if (lastRx >= 0 && rx >= lastRx && now > lastRxAt) {
+                    double bps = (rx - lastRx) * 1000.0 / (now - lastRxAt);
+                    netText = bps < 300 * 1024 ? "" : bps < 1024 * 1024
+                            ? String.format(java.util.Locale.US, "↓ %d KB/s", Math.round(bps / 1024))
+                            : String.format(java.util.Locale.US, "↓ %.1f MB/s", bps / 1048576.0);
+                }
+                lastRx = rx;
+                lastRxAt = now;
+            } else {
+                netText = "";
+                lastRx = -1;
+            }
+            refreshIdleInfo();
+            // chỉ đo mỗi giây khi bật "Tốc độ mạng" và màn hình sáng; còn lại 1 phút/lần (cập nhật báo thức)
+            if (receiver != null) main.postDelayed(this, on(ctx, "ev_net") && screen ? 1000 : 60_000);
+        }
+    };
+
+    private void refreshIdleInfo() {
+        String t = netText;
+        if (t.isEmpty() && on(ctx, "ev_alarm")) {
+            android.app.AlarmManager am = ctx.getSystemService(android.app.AlarmManager.class);
+            android.app.AlarmManager.AlarmClockInfo next = am == null ? null : am.getNextAlarmClock();
+            long in = next == null ? -1 : next.getTriggerTime() - System.currentTimeMillis();
+            if (in > 0 && in <= 12 * 3_600_000L) {                  // trong 12 giờ tới
+                java.util.Calendar cal = java.util.Calendar.getInstance();
+                cal.setTimeInMillis(next.getTriggerTime());
+                t = String.format(java.util.Locale.US, "⏰ %02d:%02d", cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE));
+            }
+        }
+        sink.onIdleInfo(t);
+    }
+
+    /** Người dùng vừa đổi công tắc: áp dụng ngay. */
+    void poke() {
+        main.removeCallbacks(netTick);
+        main.post(netTick);
+        privacy();
     }
 
     void stop() {
+        main.removeCallbacks(netTick);
         try {
             if (receiver != null) ctx.unregisterReceiver(receiver);
             AudioManager am = ctx.getSystemService(AudioManager.class);

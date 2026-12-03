@@ -12,6 +12,13 @@ IslandDrop được thiết kế để **mọi thứ nằm trong máy của bạ
   - **Thông báo nhà thông minh** → máy chủ MQTT của nhà bạn (địa chỉ do bạn nhập, cổng 8883, mã hoá TLS, có kiểm tra chứng chỉ). App chỉ **nhận** tin ở kênh `hg/notify` bằng tài khoản **chỉ đọc**, không gửi gì lên. Mật khẩu chỉ lưu trong máy (bộ nhớ riêng của app), không ghi vào log.
   - **Đồng bộ với Atoll** → `api.github.com`, vào **kho GitHub riêng tư của chính bạn**: ghi chú, nhắc nhở, chủ đề / ánh sáng / nhân vật; bộ nhớ tạm **chỉ khi** bạn bật thêm. **Dữ liệu trên GitHub không mã hoá** (ai có quyền vào kho đó đọc được). Mã GitHub chỉ lưu trong máy, không ghi vào log.
   - App **không** đọc nội dung thông báo của app khác (kể cả Telegram) — thông báo nhà đi thẳng qua MQTT.
+  - **Điều khiển đèn** (tùy chọn, từ 1.8): nếu bạn nhập thêm *tài khoản điều khiển*, app dùng nó để nhận tên + trạng thái đèn (`hg/node/+/config`, `hg/dev/+/+/state`) và **chỉ gửi lệnh bật / tắt khi bạn chạm** (`hg/dev/<đèn>/set`).
+- **Tính năng thông minh từ bản 1.8 (đều mặc định TẮT, chỉ chạy khi bạn tự bật):**
+  - **Cuộc gọi**: quyền *trạng thái điện thoại* để biết đang đổ chuông / đang gọi và đếm giờ. **Không đọc số gọi đến, danh bạ hay nhật ký cuộc gọi.**
+  - **Lịch hẹn**: quyền *đọc lịch*, chỉ đọc **tiêu đề và giờ bắt đầu** của cuộc hẹn trong 16 phút tới để nhắc trên đảo. Không lưu, không gửi đi.
+  - **Dẫn đường Google Maps**: đọc **duy nhất** thông báo dẫn đường của Google Maps (khoảng cách, hướng rẽ, mũi tên) để hiện trên đảo. Thông báo của mọi app khác bị bỏ qua ngay khi so tên ứng dụng — không đọc, không lưu.
+  - **Tốc độ mạng**: chỉ đọc tổng số byte đã tải của cả máy (không biết app nào, trang nào).
+  - **Báo thức sắp reo**: chỉ đọc giờ báo thức kế tiếp do hệ thống cung cấp.
 - **Không thu thập, không theo dõi, không quảng cáo.**
 - Nội dung chỉ được gửi tới **app bạn tự chọn** (bằng cách thả hoặc chạm vào icon của app đó).
 
