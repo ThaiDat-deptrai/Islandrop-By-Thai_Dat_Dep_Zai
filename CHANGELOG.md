@@ -12,7 +12,7 @@ Tính năng thông minh — mỗi cái có công tắc riêng trong *Dynamic →
 - **📞 Cuộc gọi**: đổ chuông → "Cuộc gọi đến"; đang gọi → đếm giờ; chạm đảo để về màn hình cuộc gọi. Cần quyền trạng thái điện thoại (không đọc số).
 - **📅 Lịch hẹn**: nhắc cuộc hẹn còn 15 phút, 5 phút và lúc bắt đầu. Cần quyền đọc lịch.
 - **🧭 Dẫn đường Google Maps**: mũi tên rẽ + khoảng cách + đường trên đảo, chạm để mở Maps. Chỉ đọc thông báo của Google Maps.
-- **⌂ Điều khiển đèn trong bảng đảo** (trang "Nhà"): đèn chia theo phòng, chạm để bật / tắt; đổi màu khi ESP xác nhận, quá 4 s báo "Không phản hồi". Cần tài khoản MQTT điều khiển riêng (tài khoản "island" vẫn chỉ đọc).
+- **⌂ Điều khiển đèn trong bảng đảo** (trang "Nhà"): đèn chia theo phòng, chạm để bật / tắt; đổi màu khi ESP xác nhận, quá 4 s báo "Không phản hồi". Cần tài khoản MQTT điều khiển riêng (mặc định tên `island-ctl`; tài khoản "island" vẫn chỉ đọc). Lệnh xếp hàng cách nhau ≥ 125 ms để không vượt giới hạn 10 tin/giây của EMQX miễn phí.
 
 ## [1.7] – 2026-12-03
 

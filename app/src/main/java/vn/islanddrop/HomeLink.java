@@ -92,11 +92,11 @@ final class HomeLink {
 
     static boolean control(Context c) {
         return p(c).getBoolean("hg_ctl", false) && !p(c).getString("hg_cpass", "").isEmpty()
-                && !p(c).getString("hg_cuser", "").isEmpty();
+                && !controlUser(c).isEmpty();
     }
 
     static String controlUser(Context c) {
-        return p(c).getString("hg_cuser", "");
+        return p(c).getString("hg_cuser", "island-ctl");   // khớp tên trong HomeGlass/docs/thong-bao-dao.md
     }
 
     static boolean hasControlPassword(Context c) {
@@ -166,9 +166,23 @@ final class HomeLink {
     private int packetId = 10;
     private final java.util.concurrent.ExecutorService sender = java.util.concurrent.Executors.newSingleThreadExecutor();
 
-    /** Gửi PUBLISH QoS 1 ở luồng riêng (không làm mạng trên luồng chính), ghi có khoá với luồng đọc. */
+    private long lastPublish;
+
+    /**
+     * Gửi PUBLISH QoS 1 ở luồng riêng (không làm mạng trên luồng chính), ghi có khoá với luồng đọc.
+     * Xếp hàng cách nhau ≥ 125 ms: máy chủ EMQX miễn phí giới hạn 10 tin gửi / giây / máy.
+     */
     private void publish(String topic, String payload) {
         sender.execute(() -> {
+            long wait = lastPublish + 125 - SystemClock.elapsedRealtime();
+            if (wait > 0) {
+                try {
+                    Thread.sleep(wait);
+                } catch (InterruptedException ignored) {
+                    return;
+                }
+            }
+            lastPublish = SystemClock.elapsedRealtime();
             OutputStream o = out;
             if (o == null) return;
             try {
